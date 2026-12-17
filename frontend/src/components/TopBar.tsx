@@ -23,7 +23,18 @@ export const TopBar: React.FC<TopBarProps> = ({
     <>
       <header className="topbar no-print">
         <div className="brand">
-          <div className="brand-mark">IQ</div>
+          <img
+            src="/logo.jpg"
+            alt="IRIS-IQ-STUDIO Logo"
+            style={{
+              width: 38,
+              height: 38,
+              borderRadius: 10,
+              objectFit: "cover",
+              border: "1px solid rgba(255, 122, 26, 0.45)",
+              boxShadow: "0 4px 14px rgba(0, 0, 0, 0.45)",
+            }}
+          />
           <div>
             <div className="brand-title">IRIS-IQ-STUDIO</div>
             <div className="brand-sub">Sheet Alignment, Skew Compensation &amp; STM32C5 Control</div>

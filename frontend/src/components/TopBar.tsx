@@ -43,13 +43,21 @@ export const TopBar: React.FC<TopBarProps> = ({
 
           <button
             type="button"
-            className={`badge badge-button ${hwConnected ? "badge-hw-on" : "badge-hw-off"}`}
+            className={`badge badge-button ${
+              hwConnected
+                ? "badge-hw-on"
+                : hardware?.dfu_detected
+                ? "badge-simulated"
+                : "badge-hw-off"
+            }`}
             onClick={onOpenHardware}
-            title="Inspect STM32C5 USB connection & COM ports"
+            title="Inspect STM32C5 USB connection & COM/DFU ports"
           >
             <Cpu size={13} />
             {hwConnected
               ? `STM32 Connected (${hardware?.port})`
+              : hardware?.dfu_detected
+              ? "STM32 DFU Detected • Info"
               : "STM32: Not Connected • Info"}
           </button>
 

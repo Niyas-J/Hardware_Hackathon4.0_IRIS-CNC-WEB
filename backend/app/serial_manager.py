@@ -70,25 +70,60 @@ def _find_programmer_cli() -> str | None:
     return shutil.which("STM32_Programmer_CLI")
 
 
-def _probe_dfu_and_stlink() -> tuple[bool, bool, bool]:
-    """Quickly query STM32_Programmer_CLI -l for DFU or ST-Link presence."""
+def _probe_pnputil_usb() -> tuple[bool, bool, str | None]:
+    """Fast (<100ms) non-locking Windows PnP check for STM32 DFU or ST-Link USB devices."""
+    if IS_VERCEL or os.name != "nt":
+        return False, False, None
+    try:
+        proc = subprocess.run(
+            ["pnputil", "/enum-devices", "/connected"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="ignore",
+            timeout=2.0,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        out = proc.stdout or ""
+        upper = out.upper()
+        dfu = ("VID_0483&PID_DF11" in upper) or ("STM32 BOOTLOADER" in upper)
+        stlink = ("VID_0483&PID_374" in upper) or ("VID_0483&PID_375" in upper) or ("STLINK" in upper)
+        serial_num = None
+        for line in out.splitlines():
+            if "VID_0483&PID_DF11\\" in line.upper():
+                serial_num = line.strip().split("\\")[-1]
+                break
+        return dfu, stlink, serial_num
+    except Exception:
+        return False, False, None
+
+
+def _probe_dfu_and_stlink() -> tuple[bool, bool, bool, str | None]:
+    """Query pnputil (non-locking) and STM32_Programmer_CLI -l for DFU or ST-Link presence."""
+    pnp_dfu, pnp_stlink, serial_num = _probe_pnputil_usb()
     cli = _find_programmer_cli()
     if not cli:
-        return False, False, False
+        return False, pnp_dfu, pnp_stlink, serial_num
     try:
         proc = subprocess.run(
             [cli, "-l"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="ignore",
             timeout=3.5,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         out = (proc.stdout or "") + "\n" + (proc.stderr or "")
-        dfu = ("DFU" in out) and ("No STM32 device in DFU mode connected" not in out)
-        stlink = ("ST-LINK" in out.upper()) and ("No ST-Link detected" not in out)
-        return True, dfu, stlink
+        cli_dfu = ("STM Device in DFU Mode" in out) or (
+            "Total number of available STM32 device in DFU mode: 0" not in out
+            and "No STM32 device in DFU mode connected" not in out
+            and "USB1" in out
+        )
+        cli_stlink = ("ST-LINK" in out.upper()) and ("No ST-Link detected" not in out)
+        return True, (pnp_dfu or cli_dfu), (pnp_stlink or cli_stlink), serial_num
     except Exception:
-        return True, False, False
+        return True, pnp_dfu, pnp_stlink, serial_num
 
 
 class SerialManager:
@@ -99,6 +134,7 @@ class SerialManager:
         self._connected: bool = False
         self._dfu_detected: bool = False
         self._stlink_detected: bool = False
+        self._dfu_serial: str | None = None
         self._cli_available: bool = bool(_find_programmer_cli())
         self._last_status: HardwareConnectionStatus = self.refresh_status(probe_dfu=False)
 
@@ -152,11 +188,18 @@ class SerialManager:
     def refresh_status(self, *, probe_dfu: bool = False) -> HardwareConnectionStatus:
         ports = self.scan_ports()
         now = datetime.now(timezone.utc).isoformat()
-        if probe_dfu and not IS_VERCEL:
-            cli_ok, dfu, stlink = _probe_dfu_and_stlink()
-            self._cli_available = cli_ok
-            self._dfu_detected = dfu
-            self._stlink_detected = stlink
+        if not IS_VERCEL:
+            if probe_dfu:
+                cli_ok, dfu, stlink, dfu_sn = _probe_dfu_and_stlink()
+                self._cli_available = cli_ok
+                self._dfu_detected = dfu
+                self._stlink_detected = stlink
+                self._dfu_serial = dfu_sn
+            else:
+                dfu, stlink, dfu_sn = _probe_pnputil_usb()
+                self._dfu_detected = dfu
+                self._stlink_detected = stlink
+                self._dfu_serial = dfu_sn
 
         self._connected = False
         self._selected_port = None
@@ -182,10 +225,12 @@ class SerialManager:
             if self._connected and self._selected_port:
                 msg = f"Connected to SHEETIQ STM32C5 over fast USB-CDC ({self._selected_port} @ {DEFAULT_SERIAL_BAUD})."
             elif self._dfu_detected:
-                msg = "STM32 DFU Bootloader detected on USB. Ready to flash Stage 2 USB-CDC firmware via STM32CubeProgrammer."
+                sn_txt = f" (SN: {self._dfu_serial})" if self._dfu_serial else ""
+                msg = f"STM32 Bootloader (DFU Mode) detected on USB{sn_txt}. Ready to flash Stage 2 USB-CDC firmware; no COM port until firmware runs."
                 tips = [
-                    "USB data link is working (STM32 DFU detected).",
-                    "Approve Stage 1 and share the GLYPH-STM32C5 pin mapping to build & flash Stage 2 USB-CDC firmware.",
+                    "USB data link is healthy (Windows sees VID_0483 & PID_DF11).",
+                    "DFU is bootloader/flashing mode — COM ports only appear once USB-CDC firmware is flashed in Stage 2.",
+                    "Approve Stage 1 and provide the GLYPH-STM32C5 MCU part number & pinout to build Stage 2 firmware.",
                 ]
             elif self._stlink_detected:
                 msg = "ST-Link probe detected on USB. Ready for SWD programming in Stage 2."

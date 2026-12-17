@@ -21,9 +21,20 @@ def test_health_and_honest_hardware_status():
         assert live["data_source"] == "LIVE_HARDWARE"
         assert live["hardware"]["connected"] is False
 
+        # Simulator run blocked in LIVE_HARDWARE mode
+        blocked_sim = client.post(
+            "/api/simulator/run",
+            json={"preset_id": 1, "scenario_id": "aligned_mdf_pass"},
+        )
+        assert blocked_sim.status_code == 409
+
         back = client.post("/api/mode", json={"mode": "SIMULATION"}).json()
         assert back["active_mode"] == "SIMULATION"
         assert back["hardware"]["simulation_lock"] is True
+
+        # Live hardware command blocked in SIMULATION mode
+        blocked_hw = client.post("/api/hardware/command", json={"command": "PING"})
+        assert blocked_hw.status_code == 409
 
         hw = client.get("/api/hardware/status").json()
         assert hw["connected"] is False

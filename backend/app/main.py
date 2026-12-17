@@ -34,6 +34,7 @@ from .database import (
 )
 from .gcode import process_gcode
 from .jobs import JobPresetBase
+from .live_hardware_engine import LiveHardwareEngine
 from .safety import ErrorCode, HARDWARE_POWER_CUTOFF_NOTICE, OperatingMode
 from .serial_manager import SerialManager
 from .simulator import (
@@ -45,14 +46,16 @@ from .websocket import WebSocketManager
 
 ws_manager = WebSocketManager()
 simulator = SheetSimulator()
+simulation_engine = simulator
 serial_manager = SerialManager()
+live_hardware_engine = LiveHardwareEngine(serial_manager)
 active_operating_mode: str = "SIMULATION"  # "SIMULATION" | "LIVE_HARDWARE"
 
 # Ensure DB & config directory exist even in serverless environments where lifespan may vary
 ensure_directories()
 init_db()
 simulator.set_broadcaster(ws_manager.broadcast)
-serial_manager.set_simulation_lock(True)
+live_hardware_engine.stop_and_disconnect()
 
 
 @asynccontextmanager
@@ -128,8 +131,10 @@ def health() -> dict[str, Any]:
 def get_state() -> dict[str, Any]:
     return {
         "active_mode": active_operating_mode,
-        "simulator": simulator.get_snapshot().model_dump(mode="json"),
-        "hardware": serial_manager.get_status().model_dump(mode="json"),
+        "simulation_state": simulation_engine.get_snapshot().model_dump(mode="json"),
+        "live_hardware_state": live_hardware_engine.get_state().model_dump(mode="json"),
+        "simulator": simulation_engine.get_snapshot().model_dump(mode="json"),
+        "hardware": live_hardware_engine.get_status().model_dump(mode="json"),
     }
 
 
@@ -142,25 +147,27 @@ class OperatingModeRequest(BaseModel):
 async def set_operating_mode(req: OperatingModeRequest) -> dict[str, Any]:
     global active_operating_mode
     if req.mode == "SIMULATION":
+        # LIVE -> SIMULATION: send STOP if connected, disconnect USB, activate simulation
+        hw, live_state = live_hardware_engine.stop_and_disconnect()
         active_operating_mode = "SIMULATION"
-        hw = serial_manager.set_simulation_lock(True)
         return {
             "active_mode": active_operating_mode,
             "data_source": "SIMULATION",
-            "simulator": simulator.get_snapshot().model_dump(mode="json"),
+            "simulation_state": simulation_engine.get_snapshot().model_dump(mode="json"),
+            "live_hardware_state": live_state.model_dump(mode="json"),
+            "simulator": simulation_engine.get_snapshot().model_dump(mode="json"),
             "hardware": hw.model_dump(mode="json"),
         }
 
-    # LIVE_HARDWARE transition sequence:
-    # 1. Stop simulation engine & clear active simulated dashboard data
-    snap = await simulator.stop_and_reset_for_live_mode()
-    # 2. Unlock serial bridge, scan USB (DFU + COM), attempt handshake if COM exists
+    # SIMULATION -> LIVE: stop simulation, reset session, scan USB, connect & verify PING/PONG
+    snap = await simulation_engine.stop_and_reset_for_live_mode()
     active_operating_mode = "LIVE_HARDWARE"
-    serial_manager.set_simulation_lock(False)
-    hw = serial_manager.connect(port=req.port)
+    hw, live_state = live_hardware_engine.activate_and_verify(port=req.port)
     return {
         "active_mode": active_operating_mode,
         "data_source": "LIVE_HARDWARE",
+        "simulation_state": snap.model_dump(mode="json"),
+        "live_hardware_state": live_state.model_dump(mode="json"),
         "simulator": snap.model_dump(mode="json"),
         "hardware": hw.model_dump(mode="json"),
     }
@@ -181,22 +188,29 @@ class HardwareConnectRequest(BaseModel):
 
 
 @app.post("/api/hardware/connect")
-def connect_hardware(req: HardwareConnectRequest | None = None) -> dict[str, Any]:
+async def connect_hardware(req: HardwareConnectRequest | None = None) -> dict[str, Any]:
     global active_operating_mode
+    await simulation_engine.stop_and_reset_for_live_mode()
     active_operating_mode = "LIVE_HARDWARE"
-    serial_manager.set_simulation_lock(False)
     port = req.port if req else None
-    return serial_manager.connect(port=port).model_dump(mode="json")
+    hw, _ = live_hardware_engine.activate_and_verify(port=port)
+    return hw.model_dump(mode="json")
 
 
 @app.post("/api/hardware/disconnect")
 def disconnect_hardware() -> dict[str, Any]:
-    return serial_manager.disconnect().model_dump(mode="json")
+    hw, _ = live_hardware_engine.stop_and_disconnect()
+    return hw.model_dump(mode="json")
 
 
 @app.post("/api/hardware/command")
 def send_hardware_command(payload: dict[str, Any]) -> dict[str, Any]:
-    resp = serial_manager.send_command(payload)
+    if active_operating_mode != "LIVE_HARDWARE":
+        raise HTTPException(
+            status_code=409,
+            detail="Live commands are blocked in SIMULATION MODE. Switch to LIVE HARDWARE MODE first.",
+        )
+    resp = live_hardware_engine.execute_command(payload)
     if not resp.get("ok"):
         log_error(
             mode=OperatingMode.HARDWARE.value,
@@ -214,6 +228,11 @@ def get_simulator_scenarios() -> list[dict[str, Any]]:
 
 @app.post("/api/simulator/run")
 async def run_simulator(req: SimulatorRunRequest) -> dict[str, Any]:
+    if active_operating_mode != "SIMULATION":
+        raise HTTPException(
+            status_code=409,
+            detail="Simulation commands are blocked in LIVE HARDWARE MODE. Switch to SIMULATION MODE first.",
+        )
     preset = get_preset(req.preset_id)
     if preset is None:
         raise HTTPException(status_code=404, detail=f"Job preset {req.preset_id} not found.")

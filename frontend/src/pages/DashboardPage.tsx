@@ -80,6 +80,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const [hwBusy, setHwBusy] = useState(false);
   const [jogAxis, setJogAxis] = useState<"A" | "B" | "L" | "T">("A");
   const [jogSteps, setJogSteps] = useState(50);
+  const [jogDirection, setJogDirection] = useState<1 | -1>(1);
   const [hwCmdMsg, setHwCmdMsg] = useState<string | null>(null);
   const [selectedPresetId, setSelectedPresetId] = useState<number>(presets[0]?.id ?? 1);
   const [selectedScenarioId, setSelectedScenarioId] = useState<string>("aligned_mdf_pass");
@@ -343,21 +344,46 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   <option value="L">Axis L</option>
                   <option value="T">Axis T</option>
                 </select>
+                <select
+                  className="select mono"
+                  style={{ width: 120 }}
+                  value={jogDirection}
+                  onChange={(e) => setJogDirection(Number(e.target.value) as 1 | -1)}
+                >
+                  <option value={1}>+1 Forward</option>
+                  <option value={-1}>-1 Reverse</option>
+                </select>
                 <input
                   className="input mono"
-                  style={{ width: 100 }}
+                  style={{ width: 95 }}
                   type="number"
+                  min={1}
                   value={jogSteps}
-                  onChange={(e) => setJogSteps(Number(e.target.value))}
+                  onChange={(e) => setJogSteps(Math.max(1, Number(e.target.value)))}
                 />
                 <button
                   type="button"
                   className="btn"
                   disabled={hwBusy}
-                  onClick={() => void runHwCmd({ command: "JOG", axis: jogAxis, steps: jogSteps })}
+                  onClick={() =>
+                    void runHwCmd({
+                      command: "JOG",
+                      axis: jogAxis,
+                      steps: jogSteps,
+                      direction: jogDirection,
+                    })
+                  }
                 >
                   <Send size={13} />
                   JOG
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={hwBusy}
+                  onClick={() => void runHwCmd({ command: "HOME", axis: jogAxis })}
+                >
+                  Home {jogAxis}
                 </button>
               </div>
 

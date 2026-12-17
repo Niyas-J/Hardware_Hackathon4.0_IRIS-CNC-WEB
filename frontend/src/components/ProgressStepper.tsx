@@ -8,18 +8,32 @@ const STAGES = [
   { idx: 3, label: "3. Probe B" },
   { idx: 4, label: "4. Probe L" },
   { idx: 5, label: "5. Thickness" },
-  { idx: 6, label: "6. Verification" },
-  { idx: 7, label: "7. Final Result" },
+  { idx: 6, label: "6. Verify" },
+  { idx: 7, label: "7. Result" },
 ];
 
 export const ProgressStepper: React.FC<{ snapshot: MachineSnapshot }> = ({ snapshot }) => {
   return (
-    <div className="card">
-      <div className="card-header">
-        <span className="card-title">Measurement Sequence Progress</span>
+    <div className="card" style={{ padding: "16px 20px" }}>
+      <div className="card-header" style={{ marginBottom: 10 }}>
+        <span className="card-title">Probing Sequence</span>
         <span className="mono" style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-          {snapshot.stage} ({snapshot.progress_percent}%)
+          {snapshot.stage} • {snapshot.progress_percent}%
         </span>
+      </div>
+
+      <div className="progress-track">
+        <div
+          className="progress-fill"
+          style={{
+            width: `${snapshot.progress_percent}%`,
+            background: snapshot.emergency_stop_active
+              ? "var(--fail)"
+              : snapshot.verification?.passed === false
+              ? "var(--fail)"
+              : undefined,
+          }}
+        />
       </div>
 
       <div className="stepper">
@@ -38,15 +52,15 @@ export const ProgressStepper: React.FC<{ snapshot: MachineSnapshot }> = ({ snaps
                 isStopped ? "stopped" : ""
               }`}
             >
-              <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 700 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
                 {isStopped ? (
-                  <XCircle size={14} color="#f87171" />
+                  <XCircle size={13} color="#ff453a" />
                 ) : isDone ? (
-                  <CheckCircle2 size={14} color="#4ade80" />
+                  <CheckCircle2 size={13} color="#30d158" />
                 ) : isActive ? (
-                  <Loader2 size={14} color="#fb923c" />
+                  <Loader2 size={13} color="#ff7a1a" />
                 ) : (
-                  <Circle size={14} color="#64748b" />
+                  <Circle size={13} color="#52525b" />
                 )}
                 <span>{st.label}</span>
               </div>
@@ -57,13 +71,9 @@ export const ProgressStepper: React.FC<{ snapshot: MachineSnapshot }> = ({ snaps
 
       <div
         style={{
-          marginTop: 12,
-          padding: "8px 12px",
-          borderRadius: 7,
-          background: "var(--bg-inset)",
-          border: "1px solid var(--border-subtle)",
-          fontSize: 13,
-          color: snapshot.emergency_stop_active ? "#fca5a5" : "var(--text-secondary)",
+          marginTop: 10,
+          fontSize: 12.5,
+          color: snapshot.emergency_stop_active ? "#ff8a80" : "var(--text-secondary)",
         }}
       >
         {snapshot.status_message}

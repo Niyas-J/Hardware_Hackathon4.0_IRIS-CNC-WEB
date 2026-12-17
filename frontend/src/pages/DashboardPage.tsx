@@ -192,22 +192,20 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             </select>
           </div>
 
-          <div style={{ display: "flex", gap: 8 }}>
+          <div className="segmented">
             <button
               type="button"
-              className={`btn ${!useCustom ? "btn-primary" : ""}`}
-              style={{ flex: 1 }}
+              className={`segmented-item ${!useCustom ? "active" : ""}`}
               onClick={() => setUseCustom(false)}
             >
               Preset Scenarios
             </button>
             <button
               type="button"
-              className={`btn ${useCustom ? "btn-primary" : ""}`}
-              style={{ flex: 1 }}
+              className={`segmented-item ${useCustom ? "active" : ""}`}
               onClick={() => setUseCustom(true)}
             >
-              Custom Simulated Sheet
+              Custom Sheet
             </button>
           </div>
 

@@ -17,7 +17,7 @@ try:
 except ImportError:  # pragma: no cover
     list_ports = None
 
-from .config import DEFAULT_SERIAL_BAUD
+from .config import DEFAULT_SERIAL_BAUD, IS_VERCEL
 from .safety import ErrorCode
 
 
@@ -35,8 +35,10 @@ class HardwareConnectionStatus(BaseModel):
     port: str | None = None
     baud: int = DEFAULT_SERIAL_BAUD
     firmware_stage_ready: bool = False
+    is_cloud_hosted: bool = IS_VERCEL
     error_code: str | None = ErrorCode.HARDWARE_NOT_READY.value
     message: str
+    troubleshooting: list[str] = []
     available_ports: list[SerialPortInfo] = []
     last_checked_at: str
 
@@ -69,30 +71,47 @@ class SerialManager:
     def refresh_status(self) -> HardwareConnectionStatus:
         ports = self.scan_ports()
         now = datetime.now(timezone.utc).isoformat()
-        if not ports:
+        tips: list[str] = []
+        if IS_VERCEL:
             self._connected = False
             msg = (
-                "No USB serial / STM32 device detected on host COM ports. "
-                "Stage 1 runs in SIMULATED mode until Stage 2/3 firmware is flashed."
+                "Running on Vercel cloud. Browser/cloud servers cannot access local USB COM ports; "
+                "run scripts\\start.bat locally on Windows 11 for STM32 USB connection."
             )
-            err = ErrorCode.HARDWARE_NOT_READY.value
+            tips = [
+                "Run SHEETIQ Studio locally on Windows 11 using scripts\\start.bat to scan local USB COM ports.",
+                "Stage 1 uses SIMULATED mode only; STM32C5 firmware is implemented in Stage 2 after Stage 1 approval.",
+            ]
+        elif not ports:
+            self._connected = False
+            msg = (
+                "No USB serial COM port detected on Windows. Also note Stage 1 does not include STM32C5 firmware yet (Stage 2)."
+            )
+            tips = [
+                "Stage 1 Gate: STM32C5 USB-CDC firmware has not been generated/flashed yet (begins in Stage 2 after board schematic verification).",
+                "Physical Check: Use a data-capable USB cable (not charge-only) connected directly to the PCBCupid Glyph STMC5 USB port.",
+                "Driver / Boot Mode Check: In Windows Device Manager, check Ports (COM & LPT) or Universal Serial Bus devices (STM32 BOOTLOADER / ST-Link).",
+            ]
         else:
-            # Even if COM ports exist (e.g. unrelated peripherals), Stage 1 does not claim STM32 handshake.
             self._connected = False
             port_names = ", ".join(p.device for p in ports)
             msg = (
-                f"Detected serial port(s): {port_names}. No SHEETIQ STM32 handshake established "
-                "(Stage 1 does not include STM32 firmware; use SIMULATED mode)."
+                f"Detected serial port(s): {port_names}, but no SHEETIQ STM32C5 firmware handshake is active in Stage 1."
             )
-            err = ErrorCode.HARDWARE_NOT_READY.value
+            tips = [
+                "A host COM port is visible, so USB serial hardware is detected by Windows.",
+                "SHEETIQ STM32C5 firmware will be compiled and flashed in Stage 2 after inspecting PCBCupid Glyph STMC5 documentation.",
+            ]
 
         self._last_status = HardwareConnectionStatus(
             connected=self._connected,
             port=self._selected_port,
             baud=DEFAULT_SERIAL_BAUD,
             firmware_stage_ready=False,
-            error_code=err,
+            is_cloud_hosted=IS_VERCEL,
+            error_code=ErrorCode.HARDWARE_NOT_READY.value,
             message=msg,
+            troubleshooting=tips,
             available_ports=ports,
             last_checked_at=now,
         )

@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Eye, Maximize2 } from "lucide-react";
+import { Maximize2 } from "lucide-react";
 import type { CalibrationConfig, MachineSnapshot } from "../types/sheetiq";
 
 interface MachineVisualizerProps {
@@ -84,29 +84,32 @@ export const MachineVisualizer: React.FC<MachineVisualizerProps> = ({
           Live Top-View Machine Bed &amp; Probe Geometry
         </span>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
           {snapshot.is_simulated && (
-            <span className="badge badge-simulated" style={{ padding: "3px 8px" }}>
+            <span className="badge badge-simulated" style={{ padding: "3px 9px" }}>
               SIMULATED
             </span>
           )}
-          <button
-            type="button"
-            className="btn"
-            style={{ padding: "5px 10px", fontSize: 12 }}
-            onClick={() => setExaggerate((v) => !v)}
-          >
-            <Eye size={14} />
-            {exaggerate ? "Angle Exaggeration: 5x ON" : "Angle Exaggeration: 1x (True)"}
-          </button>
+          <label className="ios-switch">
+            <span>5× Skew Preview</span>
+            <span
+              className={`ios-switch-track ${exaggerate ? "on" : ""}`}
+              onClick={() => setExaggerate((v) => !v)}
+              role="switch"
+              aria-checked={exaggerate}
+              tabIndex={0}
+            >
+              <span className="ios-switch-thumb" />
+            </span>
+          </label>
         </div>
       </div>
 
       <div
         style={{
-          background: "#080b10",
-          border: "1px solid var(--border-subtle)",
-          borderRadius: 8,
+          background: "#070709",
+          border: "1px solid var(--border-hairline)",
+          borderRadius: 14,
           padding: 12,
         }}
       >

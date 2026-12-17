@@ -131,6 +131,11 @@ def get_hardware_status() -> dict[str, Any]:
     return serial_manager.get_status().model_dump(mode="json")
 
 
+@app.post("/api/hardware/scan")
+def scan_hardware_ports() -> dict[str, Any]:
+    return serial_manager.refresh_status().model_dump(mode="json")
+
+
 @app.post("/api/hardware/command")
 def send_hardware_command(payload: dict[str, Any]) -> dict[str, Any]:
     resp = serial_manager.send_command(payload)

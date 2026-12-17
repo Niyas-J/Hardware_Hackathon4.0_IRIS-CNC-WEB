@@ -103,8 +103,10 @@ export interface HardwareStatus {
   port: string | null;
   baud: number;
   firmware_stage_ready: boolean;
+  is_cloud_hosted?: boolean;
   error_code: string | null;
   message: string;
+  troubleshooting?: string[];
   available_ports: Array<{
     device: string;
     description: string;

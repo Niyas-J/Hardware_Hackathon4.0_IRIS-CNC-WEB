@@ -6,8 +6,10 @@ import {
   FileText,
   Gauge,
   Layers,
+  ShieldAlert,
 } from "lucide-react";
 import { api } from "./api/client";
+import { HardwareModal } from "./components/HardwareModal";
 import { TopBar } from "./components/TopBar";
 import { DashboardPage } from "./pages/DashboardPage";
 import { JobPresetsPage } from "./pages/JobPresetsPage";
@@ -78,6 +80,7 @@ export function App() {
   const [scenarios, setScenarios] = useState<SimulatedSheetParams[]>([]);
   const [calibration, setCalibration] = useState<CalibrationConfig | null>(null);
   const [backendError, setBackendError] = useState<string | null>(null);
+  const [showHwModal, setShowHwModal] = useState(false);
   const stopAnimRef = useRef(false);
 
   const loadInitial = useCallback(async () => {
@@ -253,6 +256,10 @@ export function App() {
     { id: "history", label: "History & Reports", icon: <FileText size={15} /> },
   ];
 
+  const handleScanHardware = async () => {
+    setHardware(await api.scanHardware());
+  };
+
   return (
     <div className="app-shell">
       <TopBar
@@ -260,21 +267,37 @@ export function App() {
         hardware={hardware}
         onStop={handleStop}
         onClearStop={handleClearStop}
+        onOpenHardware={() => setShowHwModal(true)}
       />
 
-      <nav className="nav-rail no-print" aria-label="Primary Navigation">
-        {navItems.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            className={`nav-tab ${tab === item.id ? "active" : ""}`}
-            onClick={() => setTab(item.id)}
-          >
-            {item.icon}
-            {item.label}
-          </button>
-        ))}
-      </nav>
+      {showHwModal && (
+        <HardwareModal
+          hardware={hardware}
+          onClose={() => setShowHwModal(false)}
+          onScan={handleScanHardware}
+        />
+      )}
+
+      <div className="nav-rail-wrap no-print">
+        <nav className="nav-rail" aria-label="Primary Navigation">
+          {navItems.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={`nav-tab ${tab === item.id ? "active" : ""}`}
+              onClick={() => setTab(item.id)}
+            >
+              {item.icon}
+              {item.label}
+            </button>
+          ))}
+        </nav>
+
+        <span className="safety-pill-note" title={snapshot.safety_notice}>
+          <ShieldAlert size={13} color="#ffd60a" />
+          Hardware cutoff switch required for physical 5V motor rail
+        </span>
+      </div>
 
       <main className="main-content">
         {backendError && (

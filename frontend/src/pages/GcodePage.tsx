@@ -143,19 +143,17 @@ export const GcodePage: React.FC<GcodePageProps> = ({ snapshot }) => {
             </label>
           </div>
 
-          <div style={{ display: "flex", gap: 8 }}>
+          <div className="segmented">
             <button
               type="button"
-              className={`btn ${useMeasured ? "btn-primary" : ""}`}
-              style={{ flex: 1 }}
+              className={`segmented-item ${useMeasured ? "active" : ""}`}
               onClick={() => setUseMeasured(true)}
             >
               Use Latest Measurement
             </button>
             <button
               type="button"
-              className={`btn ${!useMeasured ? "btn-primary" : ""}`}
-              style={{ flex: 1 }}
+              className={`segmented-item ${!useMeasured ? "active" : ""}`}
               onClick={() => setUseMeasured(false)}
             >
               Manual Preview Offset

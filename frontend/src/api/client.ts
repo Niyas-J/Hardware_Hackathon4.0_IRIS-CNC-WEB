@@ -31,6 +31,7 @@ export const api = {
   getState: () =>
     apiFetch<{ simulator: MachineSnapshot; hardware: HardwareStatus }>("/api/state"),
   getHardwareStatus: () => apiFetch<HardwareStatus>("/api/hardware/status"),
+  scanHardware: () => apiFetch<HardwareStatus>("/api/hardware/scan", { method: "POST" }),
   getScenarios: () => apiFetch<SimulatedSheetParams[]>("/api/simulator/scenarios"),
   runSimulator: (body: {
     preset_id: number;

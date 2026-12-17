@@ -1,0 +1,79 @@
+"""FastAPI endpoint integration tests for SHEETIQ Studio Stage 1."""
+
+import time
+from fastapi.testclient import TestClient
+
+from app.main import app
+
+
+def test_health_and_honest_hardware_status():
+    with TestClient(app) as client:
+        res = client.get("/api/health")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["ok"] is True
+        assert body["mode"] == "SIMULATED"
+        assert body["hardware_connected"] is False
+
+        hw = client.get("/api/hardware/status").json()
+        assert hw["connected"] is False
+        assert hw["firmware_stage_ready"] is False
+
+
+def test_presets_repeatability_history_and_csv_export():
+    with TestClient(app) as client:
+        presets = client.get("/api/presets").json()
+        assert len(presets) >= 4
+        preset_id = presets[0]["id"]
+
+        rep = client.post(
+            "/api/repeatability/run",
+            json={"preset_id": preset_id, "runs": 3, "scenario_id": "aligned_mdf_pass"},
+        )
+        assert rep.status_code == 200
+        rep_body = rep.json()
+        assert rep_body["is_simulated"] is True
+        assert rep_body["count"] == 3
+        assert "stdev" in rep_body["stats"]["skew_deg"]
+
+        hist = client.get("/api/history").json()
+        assert len(hist) >= 3
+
+        csv_res = client.get("/api/history/export.csv")
+        assert csv_res.status_code == 200
+        assert "Timestamp (UTC)" in csv_res.text
+
+
+def test_simulator_run_and_gcode_export_gate():
+    with TestClient(app) as client:
+        presets = client.get("/api/presets").json()
+        preset_id = presets[0]["id"]
+
+        # Run a FAIL scenario and verify G-code export is blocked
+        run_res = client.post(
+            "/api/simulator/run",
+            json={
+                "preset_id": preset_id,
+                "scenario_id": "wrong_thickness_fail",
+                "step_delay_s": 0.02,
+            },
+        )
+        assert run_res.status_code == 200
+
+        # Wait briefly for fast simulated run to finish
+        for _ in range(30):
+            state = client.get("/api/state").json()["simulator"]
+            if not state["running"]:
+                break
+            time.sleep(0.05)
+
+        assert state["verification"]["status"] == "FAIL"
+        gcode_res = client.post(
+            "/api/gcode/process",
+            json={
+                "gcode": "G21 G90\nG0 X0 Y0\nG1 X50 Y0 F400",
+                "use_latest_measurement": True,
+                "confirmed_export": True,
+            },
+        )
+        assert gcode_res.status_code == 403

@@ -1,0 +1,414 @@
+"""FastAPI application entrypoint for SHEETIQ Studio (Stage 1)."""
+
+from __future__ import annotations
+
+import math
+import statistics
+import uuid
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import PlainTextResponse
+from pydantic import BaseModel, Field
+
+from .calibration import (
+    CalibrationConfig,
+    load_calibration,
+    reset_calibration,
+    save_calibration,
+)
+from .config import DEFAULT_API_HOST, DEFAULT_API_PORT, ensure_directories
+from .database import (
+    create_preset,
+    delete_preset,
+    export_measurements_csv,
+    get_preset,
+    init_db,
+    list_error_logs,
+    list_measurement_runs,
+    list_presets,
+    log_error,
+)
+from .gcode import process_gcode
+from .jobs import JobPresetBase
+from .safety import ErrorCode, HARDWARE_POWER_CUTOFF_NOTICE, OperatingMode
+from .serial_manager import SerialManager
+from .simulator import (
+    SIMULATOR_SCENARIOS,
+    SheetSimulator,
+    SimulatedSheetParams,
+)
+from .websocket import WebSocketManager
+
+ws_manager = WebSocketManager()
+simulator = SheetSimulator()
+serial_manager = SerialManager()
+
+# Ensure DB & config directory exist even in serverless environments where lifespan may vary
+ensure_directories()
+init_db()
+simulator.set_broadcaster(ws_manager.broadcast)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    ensure_directories()
+    init_db()
+    simulator.set_broadcaster(ws_manager.broadcast)
+    yield
+
+
+app = FastAPI(
+    title="SHEETIQ Studio API",
+    version="0.1.0-stage1",
+    description="Offline backend for SHEETIQ automatic sheet alignment, skew compensation & thickness measurement.",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+class SimulatorRunRequest(BaseModel):
+    preset_id: int
+    scenario_id: str | None = "aligned_mdf_pass"
+    custom_params: SimulatedSheetParams | None = None
+    step_delay_s: float = Field(default=0.32, ge=0.01, le=2.0)
+
+
+class RepeatabilityRequest(BaseModel):
+    preset_id: int
+    runs: int = Field(default=5, ge=2, le=50)
+    scenario_id: str | None = "skewed_acrylic_pass"
+    custom_params: SimulatedSheetParams | None = None
+
+
+class GcodeProcessRequest(BaseModel):
+    gcode: str = Field(..., min_length=1)
+    origin_x_mm: float | None = None
+    origin_y_mm: float | None = None
+    skew_deg: float | None = None
+    use_latest_measurement: bool = True
+    verified_export_allowed: bool | None = None
+    confirmed_export: bool = False
+
+
+class CalibrationUpdateRequest(BaseModel):
+    config: CalibrationConfig
+    mark_calibrated: bool = False
+
+
+@app.get("/api/health")
+def health() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "app": "SHEETIQ Studio",
+        "stage": 1,
+        "mode": OperatingMode.SIMULATED.value,
+        "hardware_connected": serial_manager.get_status().connected,
+        "safety_notice": HARDWARE_POWER_CUTOFF_NOTICE,
+    }
+
+
+@app.get("/api/state")
+def get_state() -> dict[str, Any]:
+    return {
+        "simulator": simulator.get_snapshot().model_dump(mode="json"),
+        "hardware": serial_manager.get_status().model_dump(mode="json"),
+    }
+
+
+@app.get("/api/hardware/status")
+def get_hardware_status() -> dict[str, Any]:
+    return serial_manager.get_status().model_dump(mode="json")
+
+
+@app.post("/api/hardware/command")
+def send_hardware_command(payload: dict[str, Any]) -> dict[str, Any]:
+    resp = serial_manager.send_command(payload)
+    if not resp["ok"]:
+        log_error(
+            mode=OperatingMode.HARDWARE.value,
+            stage="SERIAL",
+            error_code=resp.get("error_code", ErrorCode.HARDWARE_NOT_READY.value),
+            message=resp["message"],
+        )
+    return resp
+
+
+@app.get("/api/simulator/scenarios")
+def get_simulator_scenarios() -> list[dict[str, Any]]:
+    return [s.model_dump(mode="json") for s in SIMULATOR_SCENARIOS.values()]
+
+
+@app.post("/api/simulator/run")
+async def run_simulator(req: SimulatorRunRequest) -> dict[str, Any]:
+    preset = get_preset(req.preset_id)
+    if preset is None:
+        raise HTTPException(status_code=404, detail=f"Job preset {req.preset_id} not found.")
+
+    if req.custom_params is not None:
+        params = req.custom_params
+    elif req.scenario_id and req.scenario_id in SIMULATOR_SCENARIOS:
+        params = SIMULATOR_SCENARIOS[req.scenario_id]
+    else:
+        raise HTTPException(status_code=400, detail=f"Unknown simulator scenario '{req.scenario_id}'.")
+
+    try:
+        snap = await simulator.start_run(params=params, preset=preset, step_delay_s=req.step_delay_s)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return snap.model_dump(mode="json")
+
+
+@app.post("/api/stop")
+async def trigger_emergency_stop() -> dict[str, Any]:
+    snap = await simulator.emergency_stop()
+    hw_status = serial_manager.get_status()
+    return {
+        "ok": True,
+        "simulator": snap.model_dump(mode="json"),
+        "hardware_stop_sent": hw_status.connected,
+        "hardware_message": (
+            "STOP sent over USB serial."
+            if hw_status.connected
+            else "No STM32 connected; simulated motion halted. Cut physical power if hardware is energized."
+        ),
+    }
+
+
+@app.post("/api/stop/clear")
+async def clear_emergency_stop() -> dict[str, Any]:
+    snap = await simulator.clear_emergency_stop()
+    return snap.model_dump(mode="json")
+
+
+@app.get("/api/presets")
+def api_list_presets() -> list[dict[str, Any]]:
+    return [p.model_dump(mode="json") for p in list_presets()]
+
+
+@app.post("/api/presets", status_code=201)
+def api_create_preset(data: JobPresetBase) -> dict[str, Any]:
+    return create_preset(data).model_dump(mode="json")
+
+
+@app.delete("/api/presets/{preset_id}")
+def api_delete_preset(preset_id: int) -> dict[str, Any]:
+    deleted = delete_preset(preset_id)
+    if not deleted:
+        raise HTTPException(
+            status_code=400,
+            detail="Preset not found or is a protected default preset.",
+        )
+    return {"ok": True, "deleted_id": preset_id}
+
+
+@app.get("/api/calibration")
+def api_get_calibration() -> dict[str, Any]:
+    return load_calibration().model_dump(mode="json")
+
+
+@app.put("/api/calibration")
+def api_save_calibration(req: CalibrationUpdateRequest) -> dict[str, Any]:
+    saved = save_calibration(req.config, mark_calibrated=req.mark_calibrated)
+    return saved.model_dump(mode="json")
+
+
+@app.post("/api/calibration/reset")
+def api_reset_calibration() -> dict[str, Any]:
+    return reset_calibration().model_dump(mode="json")
+
+
+@app.post("/api/repeatability/run")
+def api_run_repeatability(req: RepeatabilityRequest) -> dict[str, Any]:
+    if simulator.get_snapshot().emergency_stop_active:
+        raise HTTPException(
+            status_code=409,
+            detail="Emergency STOP is active. Clear Emergency STOP before running repeatability tests.",
+        )
+    preset = get_preset(req.preset_id)
+    if preset is None:
+        raise HTTPException(status_code=404, detail=f"Job preset {req.preset_id} not found.")
+
+    if req.custom_params is not None:
+        params = req.custom_params
+    elif req.scenario_id and req.scenario_id in SIMULATOR_SCENARIOS:
+        params = SIMULATOR_SCENARIOS[req.scenario_id]
+    else:
+        raise HTTPException(status_code=400, detail=f"Unknown simulator scenario '{req.scenario_id}'.")
+
+    calib = load_calibration()
+    batch_id = f"SIM-{uuid.uuid4().hex[:8].upper()}"
+    runs_out: list[dict[str, Any]] = []
+
+    for i in range(1, req.runs + 1):
+        meas, ver, run_id = simulator.evaluate_instant(
+            params=params,
+            preset=preset,
+            calib=calib,
+            persist=True,
+            repeatability_batch_id=batch_id,
+        )
+        runs_out.append(
+            {
+                "run_index": i,
+                "run_id": run_id,
+                "mode": OperatingMode.SIMULATED.value,
+                "skew_deg": meas.skew_deg,
+                "thickness_mm": meas.thickness_mm,
+                "origin_x_mm": meas.origin_x_mm,
+                "origin_y_mm": meas.origin_y_mm,
+                "status": ver.status,
+            }
+        )
+
+    def summarize(vals: list[float]) -> dict[str, float]:
+        mean_v = statistics.mean(vals)
+        stdev_v = statistics.stdev(vals) if len(vals) > 1 else 0.0
+        min_v = min(vals)
+        max_v = max(vals)
+        return {
+            "mean": round(mean_v, 4),
+            "stdev": round(stdev_v, 4),
+            "min": round(min_v, 4),
+            "max": round(max_v, 4),
+            "range": round(max_v - min_v, 4),
+        }
+
+    return {
+        "batch_id": batch_id,
+        "mode": OperatingMode.SIMULATED.value,
+        "is_simulated": True,
+        "scenario_label": params.label,
+        "preset_name": preset.name,
+        "count": len(runs_out),
+        "runs": runs_out,
+        "stats": {
+            "skew_deg": summarize([r["skew_deg"] for r in runs_out]),
+            "thickness_mm": summarize([r["thickness_mm"] for r in runs_out]),
+            "origin_x_mm": summarize([r["origin_x_mm"] for r in runs_out]),
+            "origin_y_mm": summarize([r["origin_y_mm"] for r in runs_out]),
+        },
+    }
+
+
+@app.post("/api/gcode/process")
+def api_process_gcode(req: GcodeProcessRequest) -> dict[str, Any]:
+    snap = simulator.get_snapshot()
+    if req.use_latest_measurement:
+        if snap.measurement is not None:
+            origin_x = snap.measurement.origin_x_mm
+            origin_y = snap.measurement.origin_y_mm
+            skew_deg = snap.measurement.skew_deg
+            export_allowed = bool(snap.verification and snap.verification.export_allowed and not snap.emergency_stop_active)
+            block_reason = (
+                None
+                if export_allowed
+                else (
+                    "Emergency STOP active."
+                    if snap.emergency_stop_active
+                    else (snap.verification.summary if snap.verification else "Verification incomplete.")
+                )
+            )
+        elif req.origin_x_mm is not None and req.origin_y_mm is not None and req.skew_deg is not None:
+            # Stateless serverless fallback using client's active session measurement
+            origin_x = req.origin_x_mm
+            origin_y = req.origin_y_mm
+            skew_deg = req.skew_deg
+            export_allowed = bool(req.verified_export_allowed and not snap.emergency_stop_active)
+            block_reason = (
+                None
+                if export_allowed
+                else "Active measurement failed verification or Emergency STOP is active."
+            )
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail="No active measurement available. Run a simulated measurement first or provide manual coordinates.",
+            )
+    else:
+        if req.origin_x_mm is None or req.origin_y_mm is None or req.skew_deg is None:
+            raise HTTPException(
+                status_code=400,
+                detail="origin_x_mm, origin_y_mm, and skew_deg are required when use_latest_measurement is false.",
+            )
+        origin_x = req.origin_x_mm
+        origin_y = req.origin_y_mm
+        skew_deg = req.skew_deg
+        export_allowed = not snap.emergency_stop_active
+        block_reason = "Emergency STOP active." if snap.emergency_stop_active else None
+
+    result = process_gcode(
+        req.gcode,
+        origin_x_mm=origin_x,
+        origin_y_mm=origin_y,
+        skew_deg=skew_deg,
+    )
+    payload = result.model_dump(mode="json")
+    payload["export_allowed"] = bool(result.valid and export_allowed)
+    payload["export_block_reason"] = (
+        "G-code contains unsupported or invalid lines."
+        if not result.valid
+        else block_reason
+    )
+    if req.confirmed_export and not payload["export_allowed"]:
+        raise HTTPException(status_code=403, detail=payload["export_block_reason"] or "G-code export blocked.")
+    return payload
+
+
+@app.get("/api/history")
+def api_history(
+    search: str | None = Query(default=None),
+    status: str | None = Query(default=None),
+    mode: str | None = Query(default=None),
+    limit: int = Query(default=200, ge=1, le=1000),
+) -> list[dict[str, Any]]:
+    return list_measurement_runs(search=search, status=status, mode=mode, limit=limit)
+
+
+@app.get("/api/history/export.csv")
+def api_export_csv(
+    search: str | None = Query(default=None),
+    status: str | None = Query(default=None),
+    mode: str | None = Query(default=None),
+) -> PlainTextResponse:
+    csv_text = export_measurements_csv(search=search, status=status, mode=mode)
+    return PlainTextResponse(
+        content=csv_text,
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="sheetiq_measurements.csv"'},
+    )
+
+
+@app.get("/api/errors")
+def api_error_logs(limit: int = Query(default=100, ge=1, le=500)) -> list[dict[str, Any]]:
+    return list_error_logs(limit=limit)
+
+
+@app.websocket("/ws/telemetry")
+async def telemetry_ws(websocket: WebSocket) -> None:
+    await ws_manager.connect(websocket)
+    try:
+        await websocket.send_json(
+            {"type": "state", "payload": simulator.get_snapshot().model_dump(mode="json")}
+        )
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        await ws_manager.disconnect(websocket)
+    except Exception:
+        await ws_manager.disconnect(websocket)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    import uvicorn
+
+    uvicorn.run("app.main:app", host=DEFAULT_API_HOST, port=DEFAULT_API_PORT, reload=False)

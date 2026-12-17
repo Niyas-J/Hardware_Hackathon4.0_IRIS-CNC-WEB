@@ -1,0 +1,43 @@
+{
+  "calibration_status": "NOMINAL_UNCALIBRATED",
+  "calibration_date": null,
+  "notes": "Nominal initial estimates (0.0153 mm/half-step). Must be physically calibrated per axis in Stage 4.",
+  "steps_per_mm": {
+    "A": 65.359477,
+    "B": 65.359477,
+    "L": 65.359477,
+    "T": 65.359477
+  },
+  "direction_signs": {
+    "A": 1,
+    "B": 1,
+    "L": 1,
+    "T": 1
+  },
+  "probe_geometry": {
+    "XA_mm": 40.0,
+    "XB_mm": 180.0,
+    "YL_mm": 90.0,
+    "ab_spacing_mm": 140.0
+  },
+  "probe_offsets": {
+    "A_y_offset_mm": 0.0,
+    "B_y_offset_mm": 0.0,
+    "L_x_offset_mm": 0.0,
+    "T_bed_steps": 1800
+  },
+  "home_references": {
+    "A_home_steps": 0,
+    "B_home_steps": 0,
+    "L_home_steps": 0,
+    "T_top_reference_steps": 0
+  },
+  "soft_limits_steps": {
+    "A": 2700,
+    "B": 2700,
+    "L": 2700,
+    "T": 2800
+  },
+  "thickness_calibration_factor": 1.0,
+  "max_spread_mm": 0.15
+}

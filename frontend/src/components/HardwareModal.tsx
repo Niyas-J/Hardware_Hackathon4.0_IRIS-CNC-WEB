@@ -11,7 +11,7 @@ interface HardwareModalProps {
   onSendCommand: (payload: Record<string, unknown>) => Promise<Record<string, unknown>>;
 }
 
-const QUICK_COMMANDS = ["ping", "status", "home", "zero_bed", "measure", "stop"] as const;
+const QUICK_COMMANDS = ["PING", "STATUS", "HOME", "ZERO_BED", "MEASURE", "STOP"] as const;
 
 export const HardwareModal: React.FC<HardwareModalProps> = ({
   hardware,
@@ -126,8 +126,8 @@ export const HardwareModal: React.FC<HardwareModalProps> = ({
           >
             <div style={{ fontWeight: 600 }}>
               Link:{" "}
-              <span className="mono" style={{ color: hardware?.connected ? "#4ade80" : "#ff9f5a" }}>
-                {hardware?.connected ? `CONNECTED (${hardware.port})` : "NOT CONNECTED"}
+              <span className="mono" style={{ color: hardware?.connected ? "#4ade80" : "#ff6961" }}>
+                {hardware?.connected ? `CONNECTED (${hardware.port})` : "DISCONNECTED"}
               </span>
             </div>
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
@@ -286,10 +286,10 @@ export const HardwareModal: React.FC<HardwareModalProps> = ({
               <button
                 key={cmd}
                 type="button"
-                className={`btn ${cmd === "stop" ? "btn-danger" : ""}`}
-                style={{ padding: "6px 11px", fontSize: 11.5, textTransform: "uppercase" }}
+                className={`btn ${cmd === "STOP" ? "btn-danger" : ""}`}
+                style={{ padding: "6px 11px", fontSize: 11.5 }}
                 disabled={busyCmd}
-                onClick={() => void runCmd({ cmd })}
+                onClick={() => void runCmd({ command: cmd })}
               >
                 {cmd}
               </button>
@@ -320,7 +320,7 @@ export const HardwareModal: React.FC<HardwareModalProps> = ({
               className="btn"
               style={{ padding: "7px 12px", fontSize: 12 }}
               disabled={busyCmd}
-              onClick={() => void runCmd({ cmd: "jog", axis: jogAxis, steps: jogSteps })}
+              onClick={() => void runCmd({ command: "JOG", axis: jogAxis, steps: jogSteps })}
             >
               <Send size={13} />
               Send JOG

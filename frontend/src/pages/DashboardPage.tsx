@@ -1,9 +1,23 @@
 import React, { useState } from "react";
-import { Play, Sliders, CheckCircle2, AlertTriangle, Activity } from "lucide-react";
+import {
+  Play,
+  Sliders,
+  CheckCircle2,
+  AlertTriangle,
+  Activity,
+  Cpu,
+  FlaskConical,
+  Link2,
+  Link2Off,
+  RefreshCw,
+  Terminal,
+  Send,
+} from "lucide-react";
 import { MachineVisualizer } from "../components/MachineVisualizer";
 import { ProgressStepper } from "../components/ProgressStepper";
 import type {
   CalibrationConfig,
+  HardwareStatus,
   JobPreset,
   MachineSnapshot,
   PointReadingStats,
@@ -12,6 +26,7 @@ import type {
 
 interface DashboardPageProps {
   snapshot: MachineSnapshot;
+  hardware: HardwareStatus | null;
   presets: JobPreset[];
   scenarios: SimulatedSheetParams[];
   calibration: CalibrationConfig | null;
@@ -20,6 +35,10 @@ interface DashboardPageProps {
     scenarioId?: string;
     customParams?: SimulatedSheetParams;
   }) => Promise<void>;
+  onScanHardware: () => Promise<void>;
+  onConnectHardware: (port?: string) => Promise<void>;
+  onDisconnectHardware: () => Promise<void>;
+  onSendHardwareCommand: (payload: Record<string, unknown>) => Promise<Record<string, unknown>>;
 }
 
 const ReadingRow: React.FC<{ label: string; stats: PointReadingStats }> = ({
@@ -43,11 +62,22 @@ const ReadingRow: React.FC<{ label: string; stats: PointReadingStats }> = ({
 
 export const DashboardPage: React.FC<DashboardPageProps> = ({
   snapshot,
+  hardware,
   presets,
   scenarios,
   calibration,
   onRunSimulator,
+  onScanHardware,
+  onConnectHardware,
+  onDisconnectHardware,
+  onSendHardwareCommand,
 }) => {
+  const [dashboardMode, setDashboardMode] = useState<"SIMULATION" | "HARDWARE">("SIMULATION");
+  const [selectedPort, setSelectedPort] = useState("");
+  const [hwBusy, setHwBusy] = useState(false);
+  const [jogAxis, setJogAxis] = useState<"A" | "B" | "L" | "T">("A");
+  const [jogSteps, setJogSteps] = useState(50);
+  const [hwCmdMsg, setHwCmdMsg] = useState<string | null>(null);
   const [selectedPresetId, setSelectedPresetId] = useState<number>(presets[0]?.id ?? 1);
   const [selectedScenarioId, setSelectedScenarioId] = useState<string>("aligned_mdf_pass");
   const [useCustom, setUseCustom] = useState(false);
@@ -83,8 +113,319 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     }
   };
 
+  const handleHwAction = async (fn: () => Promise<void>) => {
+    setHwBusy(true);
+    setHwCmdMsg(null);
+    try {
+      await fn();
+    } catch (err) {
+      setHwCmdMsg(err instanceof Error ? err.message : "Hardware operation failed.");
+    } finally {
+      setHwBusy(false);
+    }
+  };
+
+  const runHwCmd = async (payload: Record<string, unknown>) => {
+    setHwBusy(true);
+    try {
+      const resp = await onSendHardwareCommand(payload);
+      setHwCmdMsg(JSON.stringify(resp));
+    } catch (err) {
+      setHwCmdMsg(err instanceof Error ? err.message : "Command failed.");
+    } finally {
+      setHwBusy(false);
+    }
+  };
+
+  const lastTel = (hardware?.last_telemetry || {}) as Record<string, unknown>;
+  const motorData = (lastTel.motors || lastTel.axes || {}) as Record<string, unknown>;
+  const switchData = (lastTel.switches || {}) as Record<string, unknown>;
+
   return (
     <>
+      {/* Clear Separation: SIMULATION vs LIVE HARDWARE Mode */}
+      <div
+        className="card"
+        style={{
+          padding: "12px 18px",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 12,
+          flexWrap: "wrap",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          {dashboardMode === "SIMULATION" ? (
+            <span className="badge badge-simulated">
+              <FlaskConical size={13} />
+              SIMULATION MODE
+            </span>
+          ) : (
+            <span className={`badge ${hardware?.connected ? "badge-pass" : "badge-fail"}`}>
+              <Cpu size={13} />
+              LIVE HARDWARE • {hardware?.connected ? "CONNECTED" : "DISCONNECTED"}
+            </span>
+          )}
+          <span style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
+            {dashboardMode === "SIMULATION"
+              ? "Displaying offline simulator results only (never presented as real STM32 readings)."
+              : hardware?.connected
+              ? `Live STM32C5 telemetry on ${hardware.port} @ ${hardware.baud} baud.`
+              : hardware?.message || "Connect STM32C5 USB-CDC port to enable live telemetry."}
+          </span>
+        </div>
+
+        <div className="segmented" style={{ width: 290 }}>
+          <button
+            type="button"
+            className={`segmented-item ${dashboardMode === "SIMULATION" ? "active" : ""}`}
+            onClick={() => setDashboardMode("SIMULATION")}
+          >
+            Simulation
+          </button>
+          <button
+            type="button"
+            className={`segmented-item ${dashboardMode === "HARDWARE" ? "active" : ""}`}
+            onClick={() => setDashboardMode("HARDWARE")}
+          >
+            Live Hardware
+          </button>
+        </div>
+      </div>
+
+      {dashboardMode === "HARDWARE" ? (
+        <>
+          <div className="kpi-grid">
+            <div className="kpi-card accent-border">
+              <div className="kpi-label">STM32 Connection</div>
+              <div style={{ marginTop: 4 }}>
+                <span className={`badge ${hardware?.connected ? "badge-pass" : "badge-fail"}`} style={{ fontSize: 16, padding: "6px 12px" }}>
+                  {hardware?.connected ? "CONNECTED" : "DISCONNECTED"}
+                </span>
+              </div>
+              <div className="kpi-sub mono">{hardware?.port || "No USB-CDC COM port"}</div>
+            </div>
+
+            <div className="kpi-card">
+              <div className="kpi-label">USB Interface</div>
+              <div className="kpi-value mono" style={{ fontSize: 17 }}>
+                {hardware?.connected
+                  ? "USB-CDC"
+                  : hardware?.dfu_detected
+                  ? "USB DFU (0483:DF11)"
+                  : "NONE"}
+              </div>
+              <div className="kpi-sub">
+                {hardware?.dfu_serial ? `SN: ${hardware.dfu_serial}` : "115200 baud JSON"}
+              </div>
+            </div>
+
+            <div className="kpi-card">
+              <div className="kpi-label">Firmware Info</div>
+              <div className="kpi-value mono" style={{ fontSize: 16 }}>
+                {String(hardware?.firmware_info?.device || "Unavailable")}
+              </div>
+              <div className="kpi-sub mono">
+                {hardware?.firmware_info?.firmware_version
+                  ? `v${String(hardware.firmware_info.firmware_version)} • ${String(hardware.firmware_info.board || "STM32C5")}`
+                  : "Flash STM32CubeC5 USB-CDC firmware"}
+              </div>
+            </div>
+
+            <div className="kpi-card">
+              <div className="kpi-label">Motor Positions (Steps)</div>
+              <div className="kpi-value mono" style={{ fontSize: 15 }}>
+                A:{String(motorData.A ?? "--")} B:{String(motorData.B ?? "--")} L:{String(motorData.L ?? "--")} T:{String(motorData.T ?? "--")}
+              </div>
+              <div className="kpi-sub">Live STM32C5 step counters</div>
+            </div>
+
+            <div className="kpi-card">
+              <div className="kpi-label">Switches (HOME / PROBE)</div>
+              <div className="kpi-value mono" style={{ fontSize: 16 }}>
+                {String(switchData.HOME ?? "--")} / {String(switchData.PROBE ?? "--")}
+              </div>
+              <div className="kpi-sub">Shared INPUT_PULLUP switch state</div>
+            </div>
+
+            <div className="kpi-card">
+              <div className="kpi-label">Live Skew / Thickness</div>
+              <div className="kpi-value mono" style={{ fontSize: 18 }}>
+                {lastTel.skew_deg !== undefined ? `${Number(lastTel.skew_deg).toFixed(2)}°` : "--"} |{" "}
+                {lastTel.thickness_mm !== undefined ? `${Number(lastTel.thickness_mm).toFixed(2)} mm` : "--"}
+              </div>
+              <div className="kpi-sub">Measured by physical STM32C5</div>
+            </div>
+          </div>
+
+          <div className="grid-2">
+            <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div className="card-header" style={{ marginBottom: 0 }}>
+                <span className="card-title">
+                  <Cpu size={15} color="#ff7a1a" />
+                  USB Device Detection &amp; Connection
+                </span>
+              </div>
+
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <select
+                  className="select mono"
+                  style={{ flex: 1, minWidth: 180 }}
+                  value={selectedPort}
+                  onChange={(e) => setSelectedPort(e.target.value)}
+                >
+                  <option value="">Auto-detect STM32 COM port</option>
+                  {(hardware?.available_ports || []).map((p) => (
+                    <option key={p.device} value={p.device}>
+                      {p.device} — {p.description}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={hwBusy}
+                  onClick={() => void handleHwAction(onScanHardware)}
+                >
+                  <RefreshCw size={14} />
+                  Scan USB
+                </button>
+                {!hardware?.connected ? (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={hwBusy || hardware?.is_cloud_hosted}
+                    onClick={() => void handleHwAction(() => onConnectHardware(selectedPort || undefined))}
+                  >
+                    <Link2 size={14} />
+                    Connect
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    disabled={hwBusy}
+                    onClick={() => void handleHwAction(onDisconnectHardware)}
+                  >
+                    <Link2Off size={14} />
+                    Disconnect
+                  </button>
+                )}
+              </div>
+
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                {(["PING", "STATUS", "HOME", "ZERO_BED", "MEASURE", "STOP"] as const).map((cmd) => (
+                  <button
+                    key={cmd}
+                    type="button"
+                    className={`btn ${cmd === "STOP" ? "btn-danger" : ""}`}
+                    disabled={hwBusy}
+                    onClick={() => void runHwCmd({ command: cmd })}
+                  >
+                    {cmd}
+                  </button>
+                ))}
+              </div>
+
+              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                <select
+                  className="select mono"
+                  style={{ width: 95 }}
+                  value={jogAxis}
+                  onChange={(e) => setJogAxis(e.target.value as "A" | "B" | "L" | "T")}
+                >
+                  <option value="A">Axis A</option>
+                  <option value="B">Axis B</option>
+                  <option value="L">Axis L</option>
+                  <option value="T">Axis T</option>
+                </select>
+                <input
+                  className="input mono"
+                  style={{ width: 100 }}
+                  type="number"
+                  value={jogSteps}
+                  onChange={(e) => setJogSteps(Number(e.target.value))}
+                />
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={hwBusy}
+                  onClick={() => void runHwCmd({ command: "JOG", axis: jogAxis, steps: jogSteps })}
+                >
+                  <Send size={13} />
+                  JOG
+                </button>
+              </div>
+
+              {hwCmdMsg && (
+                <div
+                  className="mono"
+                  style={{
+                    padding: 10,
+                    borderRadius: 10,
+                    background: "var(--bg-inset)",
+                    border: "1px solid var(--border-hairline)",
+                    fontSize: 12,
+                    wordBreak: "break-word",
+                  }}
+                >
+                  {hwCmdMsg}
+                </div>
+              )}
+            </div>
+
+            <div className="card" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <div className="card-header" style={{ marginBottom: 0 }}>
+                <span className="card-title">
+                  <Terminal size={15} color="#ff7a1a" />
+                  Live STM32C5 Serial Monitor (JSON)
+                </span>
+              </div>
+
+              <div
+                className="mono"
+                style={{
+                  minHeight: 190,
+                  maxHeight: 260,
+                  overflowY: "auto",
+                  padding: 12,
+                  borderRadius: 12,
+                  background: "#070709",
+                  border: "1px solid var(--border-hairline)",
+                  fontSize: 11.5,
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 5,
+                }}
+              >
+                {hardware?.recent_telemetry && hardware.recent_telemetry.length > 0 ? (
+                  hardware.recent_telemetry.map((entry, idx) => (
+                    <div
+                      key={idx}
+                      style={{
+                        color:
+                          entry.direction === "TX"
+                            ? "#ff9f5a"
+                            : entry.direction === "EVENT"
+                            ? "#ff6961"
+                            : "#4ade80",
+                      }}
+                    >
+                      [{entry.direction}] {entry.raw}
+                    </div>
+                  ))
+                ) : (
+                  <div style={{ color: "var(--text-muted)" }}>
+                    No live STM32C5 JSON telemetry received yet.
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </>
+      ) : (
+        <>
       {/* 6 Large Measurement Cards */}
       <div className="kpi-grid">
         <div className="kpi-card accent-border">
@@ -368,6 +709,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             </table>
           </div>
         </div>
+      )}
+        </>
       )}
     </>
   );

@@ -337,10 +337,15 @@ export function App() {
         {tab === "dashboard" && (
           <DashboardPage
             snapshot={snapshot}
+            hardware={hardware}
             presets={presets}
             scenarios={scenarios}
             calibration={calibration}
             onRunSimulator={handleRunSimulator}
+            onScanHardware={handleScanHardware}
+            onConnectHardware={handleConnectHardware}
+            onDisconnectHardware={handleDisconnectHardware}
+            onSendHardwareCommand={handleSendHardwareCommand}
           />
         )}
 

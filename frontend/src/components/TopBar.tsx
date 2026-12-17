@@ -66,10 +66,10 @@ export const TopBar: React.FC<TopBarProps> = ({
           >
             <Cpu size={13} />
             {hwConnected
-              ? `STM32 Connected (${hardware?.port})`
+              ? `CONNECTED (${hardware?.port})`
               : hardware?.dfu_detected
-              ? "STM32 DFU Detected • Info"
-              : "STM32: Not Connected • Info"}
+              ? "DISCONNECTED • DFU DETECTED"
+              : "DISCONNECTED"}
           </button>
 
           <button

@@ -3,8 +3,9 @@
 Features:
 - Detects Windows USB DFU Bootloader (VID_0483&PID_DF11), ST-Link, and USB-CDC COM ports.
 - Prioritizes STMicroelectronics USB VID (0x0483) ports first for fast connection.
+- Prevents duplicate serial connections with an explicit IO/connection lock.
 - Maintains a persistent thread-safe pyserial connection with background JSON-line reader.
-- Supports two-way JSON command/confirmation protocol:
+- Supports two-way newline-delimited JSON command/telemetry protocol:
   PING, STATUS, HOME, JOG, ZERO_BED, MEASURE, STOP.
 - Never spoofs or fakes a connected STM32.
 """
@@ -35,7 +36,7 @@ from .config import DEFAULT_SERIAL_BAUD, IS_VERCEL
 from .safety import ErrorCode
 
 STM_USB_VID = 0x0483
-SUPPORTED_SERIAL_COMMANDS = {"ping", "status", "home", "jog", "zero_bed", "measure", "stop"}
+SUPPORTED_SERIAL_COMMANDS = {"PING", "STATUS", "HOME", "JOG", "ZERO_BED", "MEASURE", "STOP"}
 DEFAULT_PROGRAMMER_CLI = Path(
     r"C:\Program Files\STMicroelectronics\STM32Cube\STM32CubeProgrammer\bin\STM32_Programmer_CLI.exe"
 )
@@ -60,6 +61,7 @@ class TelemetryEntry(BaseModel):
 
 class HardwareConnectionStatus(BaseModel):
     connected: bool
+    connection_state: str = "DISCONNECTED"  # "CONNECTED" | "DISCONNECTED"
     port: str | None = None
     baud: int = DEFAULT_SERIAL_BAUD
     firmware_stage_ready: bool = False
@@ -69,6 +71,7 @@ class HardwareConnectionStatus(BaseModel):
     stlink_detected: bool = False
     programmer_cli_available: bool = False
     usb_interface_summary: str = "Unknown"
+    firmware_info: dict[str, Any] | None = None
     error_code: str | None = ErrorCode.HARDWARE_NOT_READY.value
     message: str
     troubleshooting: list[str] = Field(default_factory=list)
@@ -142,6 +145,16 @@ def _probe_dfu_and_stlink() -> tuple[bool, bool, bool, str | None]:
         return True, pnp_dfu, pnp_stlink, serial_num
 
 
+def _is_valid_handshake_reply(reply: dict[str, Any]) -> bool:
+    if reply.get("ok") is True:
+        return True
+    if str(reply.get("response", "")).upper() == "PONG":
+        return True
+    if str(reply.get("status", "")).upper() == "READY" and "device" in reply:
+        return True
+    return False
+
+
 class SerialManager:
     """Two-way USB-CDC serial bridge & DFU/ST-Link detector without hardware spoofing."""
 
@@ -154,12 +167,14 @@ class SerialManager:
         self._dfu_serial: str | None = None
         self._stlink_detected: bool = False
         self._cli_available: bool = bool(_find_programmer_cli())
+        self._firmware_info: dict[str, Any] | None = None
 
+        self._conn_lock = threading.Lock()
         self._io_lock = threading.Lock()
         self._stop_reader = threading.Event()
         self._reader_thread: threading.Thread | None = None
         self._reply_queue: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=64)
-        self._telemetry_log: deque[TelemetryEntry] = deque(maxlen=80)
+        self._telemetry_log: deque[TelemetryEntry] = deque(maxlen=100)
         self._last_telemetry: dict[str, Any] | None = None
         self._ws_callback: Callable[[dict[str, Any]], Awaitable[None]] | None = None
         self._loop: Any = None
@@ -180,12 +195,20 @@ class SerialManager:
         self._telemetry_log.append(entry)
         if parsed is not None and direction in ("RX", "EVENT"):
             self._last_telemetry = parsed
+            if "device" in parsed or "firmware_version" in parsed or "board" in parsed:
+                info = dict(self._firmware_info or {})
+                for key in ("device", "board", "firmware_version", "status"):
+                    if key in parsed:
+                        info[key] = parsed[key]
+                self._firmware_info = info
             if self._ws_callback is not None and self._loop is not None:
                 try:
                     import asyncio
 
                     asyncio.run_coroutine_threadsafe(
-                        self._ws_callback({"type": "hardware_telemetry", "payload": entry.model_dump(mode="json")}),
+                        self._ws_callback(
+                            {"type": "hardware_telemetry", "payload": entry.model_dump(mode="json")}
+                        ),
                         self._loop,
                     )
                 except Exception:
@@ -248,6 +271,7 @@ class SerialManager:
                 self._record_entry("EVENT", f"USB serial disconnected: {exc}")
                 self._connected = False
                 self._selected_port = None
+                self._firmware_info = None
                 try:
                     conn.close()
                 except Exception:
@@ -255,46 +279,68 @@ class SerialManager:
                 self._serial_conn = None
                 break
 
+    def _close_unlocked(self) -> None:
+        self._stop_reader.set()
+        conn = self._serial_conn
+        self._serial_conn = None
+        self._connected = False
+        self._selected_port = None
+        self._firmware_info = None
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+        if (
+            self._reader_thread
+            and self._reader_thread.is_alive()
+            and threading.current_thread() != self._reader_thread
+        ):
+            self._reader_thread.join(timeout=0.4)
+        self._reader_thread = None
+
     def _open_port(self, port_device: str) -> bool:
         if self._serial_factory is None:
             return False
-        self.disconnect()
-        try:
-            conn = self._serial_factory(
-                port=port_device,
-                baudrate=DEFAULT_SERIAL_BAUD,
-                timeout=0.05,
-                write_timeout=0.2,
-                rtscts=False,
-                dsrdtr=False,
-            )
-            self._serial_conn = conn
-            self._selected_port = port_device
-            self._stop_reader.clear()
-            # Drain stale queue
-            while not self._reply_queue.empty():
-                try:
-                    self._reply_queue.get_nowait()
-                except queue.Empty:
-                    break
-            self._reader_thread = threading.Thread(
-                target=self._reader_loop, name="sheetiq-usb-reader", daemon=True
-            )
-            self._reader_thread.start()
-
-            # Verify two-way ping handshake
-            ping_resp = self._write_and_wait({"cmd": "ping"}, timeout_s=0.6)
-            if ping_resp.get("ok"):
-                self._connected = True
+        with self._conn_lock:
+            # Prevent duplicate serial connection if already open on this port
+            if self._connected and self._selected_port == port_device and self._serial_conn is not None:
                 return True
-            self.disconnect()
-            return False
-        except Exception:
-            self.disconnect()
-            return False
+            self._close_unlocked()
+            try:
+                conn = self._serial_factory(
+                    port=port_device,
+                    baudrate=DEFAULT_SERIAL_BAUD,
+                    timeout=0.05,
+                    write_timeout=0.2,
+                    rtscts=False,
+                    dsrdtr=False,
+                )
+                self._serial_conn = conn
+                self._selected_port = port_device
+                self._stop_reader.clear()
+                while not self._reply_queue.empty():
+                    try:
+                        self._reply_queue.get_nowait()
+                    except queue.Empty:
+                        break
+                self._reader_thread = threading.Thread(
+                    target=self._reader_loop, name="iris-iq-usb-reader", daemon=True
+                )
+                self._reader_thread.start()
+
+                ping_resp = self._write_and_wait({"command": "PING"}, timeout_s=0.6)
+                if _is_valid_handshake_reply(ping_resp):
+                    self._connected = True
+                    return True
+                self._close_unlocked()
+                return False
+            except Exception:
+                self._close_unlocked()
+                return False
 
     def connect(self, port: str | None = None) -> HardwareConnectionStatus:
-        """Attempt real two-way USB-CDC connection and ping handshake."""
+        """Attempt real two-way USB-CDC connection and PING handshake."""
         if IS_VERCEL:
             return self.refresh_status(probe_dfu=False)
         if port:
@@ -307,19 +353,8 @@ class SerialManager:
 
     def disconnect(self) -> HardwareConnectionStatus:
         """Close active USB-CDC serial connection cleanly."""
-        self._stop_reader.set()
-        conn = self._serial_conn
-        self._serial_conn = None
-        self._connected = False
-        self._selected_port = None
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
-        if self._reader_thread and self._reader_thread.is_alive() and threading.current_thread() != self._reader_thread:
-            self._reader_thread.join(timeout=0.4)
-        self._reader_thread = None
+        with self._conn_lock:
+            self._close_unlocked()
         return self.refresh_status(probe_dfu=False)
 
     def _write_and_wait(self, payload: dict[str, Any], timeout_s: float = 1.0) -> dict[str, Any]:
@@ -327,13 +362,12 @@ class SerialManager:
         if conn is None or not getattr(conn, "is_open", True):
             return {
                 "ok": False,
-                "state": "HARDWARE_NOT_READY",
+                "status": "DISCONNECTED",
                 "error_code": ErrorCode.HARDWARE_NOT_READY.value,
                 "message": "USB-CDC serial connection is not open.",
             }
         line = json.dumps(payload, separators=(",", ":"))
         with self._io_lock:
-            # Clear pending unsolicited queue items before command
             while not self._reply_queue.empty():
                 try:
                     self._reply_queue.get_nowait()
@@ -347,7 +381,7 @@ class SerialManager:
                 self.disconnect()
                 return {
                     "ok": False,
-                    "state": "HARDWARE_NOT_READY",
+                    "status": "DISCONNECTED",
                     "error_code": ErrorCode.HARDWARE_NOT_READY.value,
                     "message": f"USB write failed: {exc}",
                 }
@@ -357,36 +391,36 @@ class SerialManager:
             remaining = max(0.01, deadline - time.monotonic())
             try:
                 reply = self._reply_queue.get(timeout=min(0.1, remaining))
-                if "ok" in reply or "error_code" in reply or "status" in reply:
+                if any(k in reply for k in ("ok", "error_code", "status", "response", "device")):
                     return reply
             except queue.Empty:
                 continue
 
         return {
             "ok": False,
-            "state": "TIMEOUT",
+            "status": "TIMEOUT",
             "error_code": ErrorCode.TIMEOUT.value,
-            "message": f"Timed out waiting for STM32C5 JSON confirmation for '{payload.get('cmd')}'.",
+            "message": f"Timed out waiting for STM32C5 JSON confirmation for '{payload.get('command')}'.",
         }
 
     def send_command(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Validate and send a JSON command to the connected STM32C5 over USB-CDC."""
-        cmd = str(payload.get("cmd", "")).strip().lower()
+        """Validate and send a JSON command (PING, STATUS, HOME, JOG, ZERO_BED, MEASURE, STOP)."""
+        raw_cmd = payload.get("command") or payload.get("cmd") or ""
+        cmd = str(raw_cmd).strip().upper()
         if cmd not in SUPPORTED_SERIAL_COMMANDS:
             return {
                 "ok": False,
-                "state": "INVALID_COMMAND",
+                "status": "INVALID_COMMAND",
                 "error_code": ErrorCode.INVALID_COMMAND.value,
                 "message": f"Unsupported command '{cmd}'. Allowed: {', '.join(sorted(SUPPORTED_SERIAL_COMMANDS))}.",
                 "requested_cmd": cmd,
             }
 
-        normalized = dict(payload)
-        normalized["cmd"] = cmd
+        normalized = {k: v for k, v in payload.items() if k not in ("cmd", "command")}
+        normalized["command"] = cmd
 
         if not self._connected or self._serial_conn is None:
-            # Try quick auto-connect if a COM port is available locally
-            if not IS_VERCEL and self.scan_ports():
+            if not IS_VERCEL:
                 for candidate in self.scan_ports():
                     if self._open_port(candidate.device):
                         break
@@ -395,15 +429,17 @@ class SerialManager:
             status = self.refresh_status(probe_dfu=False)
             return {
                 "ok": False,
-                "state": "HARDWARE_NOT_READY",
+                "status": "DISCONNECTED",
                 "error_code": ErrorCode.HARDWARE_NOT_READY.value,
                 "message": status.message,
                 "requested_cmd": cmd,
             }
 
-        timeout_s = 3.0 if cmd in ("home", "measure", "zero_bed") else 1.0
+        timeout_s = 3.0 if cmd in ("HOME", "MEASURE", "ZERO_BED") else 1.0
         resp = self._write_and_wait(normalized, timeout_s=timeout_s)
         resp.setdefault("requested_cmd", cmd)
+        if "ok" not in resp:
+            resp["ok"] = not bool(resp.get("error_code"))
         return resp
 
     def refresh_status(self, *, probe_dfu: bool = False) -> HardwareConnectionStatus:
@@ -422,11 +458,11 @@ class SerialManager:
                 self._stlink_detected = stlink
                 self._dfu_serial = dfu_sn
 
-        # Detect if previously connected port vanished (USB unplug)
         if self._connected and self._serial_conn is not None:
             if not getattr(self._serial_conn, "is_open", True):
                 self._connected = False
                 self._selected_port = None
+                self._firmware_info = None
 
         tips: list[str] = []
         if IS_VERCEL:
@@ -441,28 +477,27 @@ class SerialManager:
             ]
         elif self._connected and self._selected_port:
             usb_summary = f"USB-CDC Active ({self._selected_port} @ {DEFAULT_SERIAL_BAUD} baud)"
-            msg = f"Two-way USB-CDC link active on {self._selected_port} @ {DEFAULT_SERIAL_BAUD} baud."
+            msg = f"CONNECTED: Two-way STM32C5 USB-CDC link active on {self._selected_port} @ {DEFAULT_SERIAL_BAUD} baud."
         elif self._dfu_detected:
             usb_summary = f"USB DFU Bootloader (VID_0483&PID_DF11, SN: {self._dfu_serial or 'N/A'})"
             sn_txt = f" (SN: {self._dfu_serial})" if self._dfu_serial else ""
-            msg = f"STM32 Bootloader (DFU Mode) detected on USB{sn_txt}. Board supports USB DFU; flash USB-CDC firmware to open a COM port."
+            msg = f"DISCONNECTED: STM32 Bootloader (DFU Mode) detected on USB{sn_txt}. No USB-CDC COM port is active until STM32CubeC5 USB-CDC firmware is flashed."
             tips = [
-                "USB interface confirmed: Native STM32 Full-Speed USB DFU (VID_0483 & PID_DF11).",
-                "DFU is bootloader mode — Windows COM port appears only after flashing STM32CubeC5 USB-CDC firmware.",
-                "Copy STM32CubeC5 SDK into firmware\\sdk\\ so we can compile & flash USB-CDC test firmware via STM32_Programmer_CLI.",
+                "USB interface verified: Native STM32 Full-Speed USB DFU (VID_0483 & PID_DF11).",
+                "To compile & flash USB-CDC firmware here, copy STM32CubeC5 into firmware\\sdk\\ and confirm the exact MCU variant & USB clock source.",
             ]
         elif self._stlink_detected:
             usb_summary = "ST-Link SWD Debug Probe"
-            msg = "ST-Link probe detected on USB. Ready for SWD programming."
-            tips = ["Use STM32_Programmer_CLI -c port=SWD or connect USB-C for USB-CDC."]
+            msg = "DISCONNECTED: ST-Link probe detected on USB, no active USB-CDC serial link."
+            tips = ["Connect USB-C for USB-CDC communication once firmware is flashed."]
         elif ports:
             port_names = ", ".join(p.device for p in ports)
             usb_summary = f"Serial port(s) detected: {port_names} (not yet handshaked)"
-            msg = f"Detected serial port(s): {port_names}. Click Connect USB-CDC to test PING handshake."
-            tips = ["Click 'Connect USB-CDC' to open the COM port and send {\"cmd\":\"ping\"}."]
+            msg = f"DISCONNECTED: Detected serial port(s): {port_names}. Click Connect USB-CDC to send PING handshake."
+            tips = ["Click 'Connect USB-CDC' to open the COM port and send {\"command\":\"PING\"}."]
         else:
             usb_summary = "No STM32 USB DFU, ST-Link, or COM port detected"
-            msg = "No STM32C5 USB device detected on Windows."
+            msg = "DISCONNECTED: No STM32C5 USB device detected on Windows."
             tips = [
                 "Set the GLYPH-STM32C5 slide switch near USB-C to ON.",
                 "Use a data-capable USB-C cable directly into your laptop.",
@@ -470,6 +505,7 @@ class SerialManager:
 
         self._last_status = HardwareConnectionStatus(
             connected=self._connected,
+            connection_state="CONNECTED" if self._connected else "DISCONNECTED",
             port=self._selected_port,
             baud=DEFAULT_SERIAL_BAUD,
             firmware_stage_ready=self._connected,
@@ -479,6 +515,7 @@ class SerialManager:
             stlink_detected=self._stlink_detected,
             programmer_cli_available=self._cli_available,
             usb_interface_summary=usb_summary,
+            firmware_info=self._firmware_info,
             error_code=None if self._connected else ErrorCode.HARDWARE_NOT_READY.value,
             message=msg,
             troubleshooting=tips,

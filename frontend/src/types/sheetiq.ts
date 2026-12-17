@@ -107,6 +107,7 @@ export interface TelemetryEntry {
 
 export interface HardwareStatus {
   connected: boolean;
+  connection_state?: "CONNECTED" | "DISCONNECTED";
   port: string | null;
   baud: number;
   firmware_stage_ready: boolean;
@@ -116,6 +117,7 @@ export interface HardwareStatus {
   stlink_detected?: boolean;
   programmer_cli_available?: boolean;
   usb_interface_summary?: string;
+  firmware_info?: Record<string, unknown> | null;
   error_code: string | null;
   message: string;
   troubleshooting?: string[];

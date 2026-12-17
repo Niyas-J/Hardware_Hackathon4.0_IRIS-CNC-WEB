@@ -16,23 +16,34 @@ class _LoopbackSerial:
     def write(self, data: bytes) -> int:
         line = data.decode("utf-8").strip()
         req = json.loads(line)
-        cmd = req.get("cmd")
-        if cmd == "ping":
-            resp = {"ok": True, "device": "SHEETIQ", "status": "ready", "mcu": "STM32C53x/542"}
-        elif cmd == "status":
-            resp = {"ok": True, "state": "IDLE", "axes": {"A": 0, "B": 0, "L": 0, "T": 0}}
-        elif cmd == "home":
-            resp = {"ok": True, "state": "HOMED", "message": "A, B, L homed sequentially"}
-        elif cmd == "jog":
-            resp = {"ok": True, "state": "JOG_DONE", "axis": req.get("axis"), "steps": req.get("steps")}
-        elif cmd == "zero_bed":
-            resp = {"ok": True, "state": "BED_ZEROED", "bed_steps": 1800}
-        elif cmd == "measure":
-            resp = {"ok": True, "state": "MEASURED", "thickness_mm": 3.01, "skew_deg": 0.12}
-        elif cmd == "stop":
-            resp = {"ok": True, "state": "EMERGENCY_STOP", "error_code": "EMERGENCY_STOP"}
+        cmd = str(req.get("command") or req.get("cmd") or "").upper()
+        if cmd == "PING":
+            resp = {
+                "device": "IRIS-IQ-STUDIO",
+                "board": "STM32C5",
+                "firmware_version": "0.2.0-usb",
+                "response": "PONG",
+                "status": "READY",
+            }
+        elif cmd == "STATUS":
+            resp = {
+                "ok": True,
+                "status": "READY",
+                "motors": {"A": 0, "B": 0, "L": 0, "T": 0},
+                "switches": {"HOME": "RELEASED", "PROBE": "RELEASED"},
+            }
+        elif cmd == "HOME":
+            resp = {"ok": True, "status": "HOMED", "homing": "COMPLETE"}
+        elif cmd == "JOG":
+            resp = {"ok": True, "status": "JOG_DONE", "axis": req.get("axis"), "steps": req.get("steps")}
+        elif cmd == "ZERO_BED":
+            resp = {"ok": True, "status": "BED_ZEROED", "bed_steps": 1800}
+        elif cmd == "MEASURE":
+            resp = {"ok": True, "status": "MEASURED", "thickness_mm": 3.01, "skew_deg": 0.12}
+        elif cmd == "STOP":
+            resp = {"ok": True, "status": "EMERGENCY_STOP", "error_code": "EMERGENCY_STOP"}
         else:
-            resp = {"ok": False, "state": "ERROR", "error_code": "INVALID_COMMAND"}
+            resp = {"ok": False, "status": "ERROR", "error_code": "INVALID_COMMAND"}
         self._rx_queue.put((json.dumps(resp) + "\n").encode("utf-8"))
         return len(data)
 
@@ -55,24 +66,33 @@ def test_two_way_serial_commands_and_telemetry():
     sm = SerialManager(serial_factory=lambda **kw: _LoopbackSerial(**kw))
     status = sm.connect(port="COM99")
     assert status.connected is True
+    assert status.connection_state == "CONNECTED"
     assert status.port == "COM99"
+    assert status.firmware_info is not None
+    assert status.firmware_info["board"] == "STM32C5"
+
+    # Prevent duplicate open on same port
+    again = sm.connect(port="COM99")
+    assert again.connected is True
 
     for cmd_payload, expected_key in [
-        ({"cmd": "status"}, "state"),
-        ({"cmd": "home"}, "state"),
-        ({"cmd": "jog", "axis": "A", "steps": 25}, "axis"),
-        ({"cmd": "zero_bed"}, "bed_steps"),
-        ({"cmd": "measure"}, "thickness_mm"),
-        ({"cmd": "stop"}, "error_code"),
+        ({"command": "PING"}, "response"),
+        ({"command": "STATUS"}, "motors"),
+        ({"command": "HOME"}, "homing"),
+        ({"command": "JOG", "axis": "A", "steps": 25}, "axis"),
+        ({"command": "ZERO_BED"}, "bed_steps"),
+        ({"command": "MEASURE"}, "thickness_mm"),
+        ({"command": "STOP"}, "error_code"),
     ]:
         resp = sm.send_command(cmd_payload)
         assert resp["ok"] is True
         assert expected_key in resp
 
-    invalid = sm.send_command({"cmd": "unknown_op"})
+    invalid = sm.send_command({"command": "UNKNOWN_OP"})
     assert invalid["ok"] is False
     assert invalid["error_code"] == "INVALID_COMMAND"
 
     after = sm.disconnect()
     assert after.connected is False
+    assert after.connection_state == "DISCONNECTED"
     assert after.port is None

@@ -133,7 +133,7 @@ def get_hardware_status() -> dict[str, Any]:
 
 @app.post("/api/hardware/scan")
 def scan_hardware_ports() -> dict[str, Any]:
-    return serial_manager.refresh_status().model_dump(mode="json")
+    return serial_manager.refresh_status(probe_dfu=True).model_dump(mode="json")
 
 
 @app.post("/api/hardware/command")

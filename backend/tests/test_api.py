@@ -19,6 +19,11 @@ def test_health_and_honest_hardware_status():
         assert hw["connected"] is False
         assert hw["firmware_stage_ready"] is False
 
+        scan = client.post("/api/hardware/scan").json()
+        assert scan["connected"] is False
+        assert "dfu_detected" in scan
+        assert "stlink_detected" in scan
+
 
 def test_presets_repeatability_history_and_csv_export():
     with TestClient(app) as client:

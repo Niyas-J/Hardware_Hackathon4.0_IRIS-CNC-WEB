@@ -104,6 +104,9 @@ export interface HardwareStatus {
   baud: number;
   firmware_stage_ready: boolean;
   is_cloud_hosted?: boolean;
+  dfu_detected?: boolean;
+  stlink_detected?: boolean;
+  programmer_cli_available?: boolean;
   error_code: string | null;
   message: string;
   troubleshooting?: string[];
@@ -111,6 +114,7 @@ export interface HardwareStatus {
     device: string;
     description: string;
     hwid: string;
+    is_stm_device?: boolean;
   }>;
   last_checked_at: string;
 }

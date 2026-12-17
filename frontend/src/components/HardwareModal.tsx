@@ -64,11 +64,21 @@ export const HardwareModal: React.FC<HardwareModalProps> = ({
             lineHeight: 1.5,
           }}
         >
-          <div style={{ fontWeight: 600, marginBottom: 4 }}>
-            Status:{" "}
-            <span className="mono" style={{ color: hardware?.connected ? "#4ade80" : "#ff9f5a" }}>
-              {hardware?.connected ? `CONNECTED (${hardware.port})` : "NOT CONNECTED (STAGE 1)"}
-            </span>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8, marginBottom: 6 }}>
+            <div style={{ fontWeight: 600 }}>
+              Status:{" "}
+              <span className="mono" style={{ color: hardware?.connected ? "#4ade80" : "#ff9f5a" }}>
+                {hardware?.connected ? `CONNECTED (${hardware.port})` : "NOT CONNECTED (STAGE 1)"}
+              </span>
+            </div>
+            <div style={{ display: "flex", gap: 6 }}>
+              <span className={`badge ${hardware?.dfu_detected ? "badge-pass" : "badge-hw-off"}`} style={{ padding: "3px 9px", fontSize: 11 }}>
+                DFU: {hardware?.dfu_detected ? "DETECTED" : "NONE"}
+              </span>
+              <span className={`badge ${hardware?.stlink_detected ? "badge-pass" : "badge-hw-off"}`} style={{ padding: "3px 9px", fontSize: 11 }}>
+                ST-LINK: {hardware?.stlink_detected ? "DETECTED" : "NONE"}
+              </span>
+            </div>
           </div>
           <div style={{ color: "var(--text-secondary)" }}>
             {hardware?.message || "Checking serial interfaces..."}
@@ -85,11 +95,11 @@ export const HardwareModal: React.FC<HardwareModalProps> = ({
             }}
           >
             <span className="field-label" style={{ marginBottom: 0 }}>
-              Detected Serial Ports ({hardware?.available_ports.length ?? 0})
+              Detected USB Serial Ports ({hardware?.available_ports.length ?? 0})
             </span>
-            <button type="button" className="btn" style={{ padding: "5px 10px", fontSize: 12 }} onClick={handleScan} disabled={scanning}>
+            <button type="button" className="btn btn-primary" style={{ padding: "6px 12px", fontSize: 12 }} onClick={handleScan} disabled={scanning}>
               <RefreshCw size={13} />
-              {scanning ? "Scanning..." : "Refresh COM Ports"}
+              {scanning ? "Scanning USB / DFU..." : "Scan USB / DFU / COM"}
             </button>
           </div>
 
@@ -105,15 +115,23 @@ export const HardwareModal: React.FC<HardwareModalProps> = ({
                     border: "1px solid var(--border-hairline)",
                     display: "flex",
                     alignItems: "center",
+                    justifyContent: "space-between",
                     gap: 10,
                     fontSize: 12.5,
                   }}
                 >
-                  <Usb size={15} color="#ff7a1a" />
-                  <div>
-                    <span className="mono" style={{ fontWeight: 600 }}>{p.device}</span>
-                    <span style={{ color: "var(--text-secondary)" }}> — {p.description}</span>
+                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                    <Usb size={15} color="#ff7a1a" />
+                    <div>
+                      <span className="mono" style={{ fontWeight: 600 }}>{p.device}</span>
+                      <span style={{ color: "var(--text-secondary)" }}> — {p.description}</span>
+                    </div>
                   </div>
+                  {p.is_stm_device && (
+                    <span className="badge badge-pass" style={{ padding: "2px 8px", fontSize: 10.5 }}>
+                      STM32 USB
+                    </span>
+                  )}
                 </div>
               ))}
             </div>

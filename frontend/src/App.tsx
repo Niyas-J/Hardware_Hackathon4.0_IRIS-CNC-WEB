@@ -145,18 +145,20 @@ export function App() {
     };
 
     connect();
-    const hwTimer = window.setInterval(async () => {
-      try {
-        setHardware(await api.getHardwareStatus());
-      } catch {
-        // ignore transient poll failure
-      }
-    }, 5000);
+    const hwTimer = isLocal
+      ? window.setInterval(async () => {
+          try {
+            setHardware(await api.getHardwareStatus());
+          } catch {
+            // ignore transient poll failure
+          }
+        }, 1000)
+      : undefined;
 
     return () => {
       closedByCleanup = true;
       if (timer) window.clearTimeout(timer);
-      window.clearInterval(hwTimer);
+      if (hwTimer) window.clearInterval(hwTimer);
       ws?.close();
     };
   }, []);

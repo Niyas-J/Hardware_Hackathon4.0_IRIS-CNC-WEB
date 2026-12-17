@@ -5,7 +5,7 @@ cd /d "%~dp0\.."
 set "CLI=C:\Program Files\STMicroelectronics\STM32Cube\STM32CubeProgrammer\bin\STM32_Programmer_CLI.exe"
 
 echo ==================================================
-echo   IRIS-IQ-STUDIO - STM32C5 DFU & USB-CDC Verify
+echo   IRIS-IQ-STUDIO - STM32C5 DFU ^& USB-CDC Verify
 echo ==================================================
 
 if exist "%CLI%" (

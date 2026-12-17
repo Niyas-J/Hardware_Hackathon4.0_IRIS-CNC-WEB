@@ -131,6 +131,8 @@ export function App() {
           if (msg.type === "state" && msg.payload) {
             setSnapshot(msg.payload);
             setBackendError(null);
+          } else if (msg.type === "hardware_telemetry") {
+            void api.getHardwareStatus().then(setHardware).catch(() => {});
           }
         } catch {
           // ignore malformed frames
@@ -262,6 +264,20 @@ export function App() {
     setHardware(await api.scanHardware());
   };
 
+  const handleConnectHardware = async (port?: string) => {
+    setHardware(await api.connectHardware(port));
+  };
+
+  const handleDisconnectHardware = async () => {
+    setHardware(await api.disconnectHardware());
+  };
+
+  const handleSendHardwareCommand = async (payload: Record<string, unknown>) => {
+    const resp = await api.sendHardwareCommand(payload);
+    setHardware(await api.getHardwareStatus());
+    return resp;
+  };
+
   return (
     <div className="app-shell">
       <TopBar
@@ -277,6 +293,9 @@ export function App() {
           hardware={hardware}
           onClose={() => setShowHwModal(false)}
           onScan={handleScanHardware}
+          onConnect={handleConnectHardware}
+          onDisconnect={handleDisconnectHardware}
+          onSendCommand={handleSendHardwareCommand}
         />
       )}
 

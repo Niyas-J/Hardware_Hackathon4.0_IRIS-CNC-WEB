@@ -23,10 +23,10 @@ export const TopBar: React.FC<TopBarProps> = ({
     <>
       <header className="topbar no-print">
         <div className="brand">
-          <div className="brand-mark">SQ</div>
+          <div className="brand-mark">IQ</div>
           <div>
-            <div className="brand-title">SHEETIQ Studio</div>
-            <div className="brand-sub">Sheet Alignment, Skew Compensation &amp; Metrology</div>
+            <div className="brand-title">IRIS-IQ-STUDIO</div>
+            <div className="brand-sub">Sheet Alignment, Skew Compensation &amp; STM32C5 Control</div>
           </div>
         </div>
 

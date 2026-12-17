@@ -98,6 +98,13 @@ export interface MachineSnapshot {
   safety_notice: string;
 }
 
+export interface TelemetryEntry {
+  timestamp: string;
+  direction: "TX" | "RX" | "EVENT";
+  raw: string;
+  parsed?: Record<string, unknown> | null;
+}
+
 export interface HardwareStatus {
   connected: boolean;
   port: string | null;
@@ -105,8 +112,10 @@ export interface HardwareStatus {
   firmware_stage_ready: boolean;
   is_cloud_hosted?: boolean;
   dfu_detected?: boolean;
+  dfu_serial?: string | null;
   stlink_detected?: boolean;
   programmer_cli_available?: boolean;
+  usb_interface_summary?: string;
   error_code: string | null;
   message: string;
   troubleshooting?: string[];
@@ -116,6 +125,8 @@ export interface HardwareStatus {
     hwid: string;
     is_stm_device?: boolean;
   }>;
+  recent_telemetry?: TelemetryEntry[];
+  last_telemetry?: Record<string, unknown> | null;
   last_checked_at: string;
 }
 

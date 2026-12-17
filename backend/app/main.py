@@ -55,16 +55,19 @@ simulator.set_broadcaster(ws_manager.broadcast)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    import asyncio
+
     ensure_directories()
     init_db()
     simulator.set_broadcaster(ws_manager.broadcast)
+    serial_manager.set_broadcaster(ws_manager.broadcast, loop=asyncio.get_running_loop())
     yield
 
 
 app = FastAPI(
-    title="SHEETIQ Studio API",
-    version="0.1.0-stage1",
-    description="Offline backend for SHEETIQ automatic sheet alignment, skew compensation & thickness measurement.",
+    title="IRIS-IQ-STUDIO API",
+    version="0.2.0-usb-bridge",
+    description="Offline backend for IRIS-IQ-STUDIO (SHEETIQ) automatic sheet alignment, skew compensation & STM32C5 USB-CDC bridge.",
     lifespan=lifespan,
 )
 
@@ -110,7 +113,7 @@ class CalibrationUpdateRequest(BaseModel):
 def health() -> dict[str, Any]:
     return {
         "ok": True,
-        "app": "SHEETIQ Studio",
+        "app": "IRIS-IQ-STUDIO",
         "stage": 1,
         "mode": OperatingMode.SIMULATED.value,
         "hardware_connected": serial_manager.get_status().connected,
@@ -136,15 +139,30 @@ def scan_hardware_ports() -> dict[str, Any]:
     return serial_manager.refresh_status(probe_dfu=True).model_dump(mode="json")
 
 
+class HardwareConnectRequest(BaseModel):
+    port: str | None = None
+
+
+@app.post("/api/hardware/connect")
+def connect_hardware(req: HardwareConnectRequest | None = None) -> dict[str, Any]:
+    port = req.port if req else None
+    return serial_manager.connect(port=port).model_dump(mode="json")
+
+
+@app.post("/api/hardware/disconnect")
+def disconnect_hardware() -> dict[str, Any]:
+    return serial_manager.disconnect().model_dump(mode="json")
+
+
 @app.post("/api/hardware/command")
 def send_hardware_command(payload: dict[str, Any]) -> dict[str, Any]:
     resp = serial_manager.send_command(payload)
-    if not resp["ok"]:
+    if not resp.get("ok"):
         log_error(
             mode=OperatingMode.HARDWARE.value,
             stage="SERIAL",
             error_code=resp.get("error_code", ErrorCode.HARDWARE_NOT_READY.value),
-            message=resp["message"],
+            message=resp.get("message", "Hardware command failed."),
         )
     return resp
 
@@ -178,14 +196,18 @@ async def run_simulator(req: SimulatorRunRequest) -> dict[str, Any]:
 async def trigger_emergency_stop() -> dict[str, Any]:
     snap = await simulator.emergency_stop()
     hw_status = serial_manager.get_status()
+    hw_stop_resp = None
+    if hw_status.connected:
+        hw_stop_resp = serial_manager.send_command({"cmd": "stop"})
     return {
         "ok": True,
         "simulator": snap.model_dump(mode="json"),
         "hardware_stop_sent": hw_status.connected,
+        "hardware_response": hw_stop_resp,
         "hardware_message": (
-            "STOP sent over USB serial."
+            "STOP sent over USB-CDC serial."
             if hw_status.connected
-            else "No STM32 connected; simulated motion halted. Cut physical power if hardware is energized."
+            else "No STM32 USB-CDC port connected; simulated motion halted. Cut physical power if hardware is energized."
         ),
     }
 

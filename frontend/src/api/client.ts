@@ -32,6 +32,18 @@ export const api = {
     apiFetch<{ simulator: MachineSnapshot; hardware: HardwareStatus }>("/api/state"),
   getHardwareStatus: () => apiFetch<HardwareStatus>("/api/hardware/status"),
   scanHardware: () => apiFetch<HardwareStatus>("/api/hardware/scan", { method: "POST" }),
+  connectHardware: (port?: string) =>
+    apiFetch<HardwareStatus>("/api/hardware/connect", {
+      method: "POST",
+      body: JSON.stringify(port ? { port } : {}),
+    }),
+  disconnectHardware: () =>
+    apiFetch<HardwareStatus>("/api/hardware/disconnect", { method: "POST" }),
+  sendHardwareCommand: (payload: Record<string, unknown>) =>
+    apiFetch<Record<string, unknown>>("/api/hardware/command", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   getScenarios: () => apiFetch<SimulatedSheetParams[]>("/api/simulator/scenarios"),
   runSimulator: (body: {
     preset_id: number;

@@ -11,6 +11,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .calibration import (
@@ -19,7 +20,7 @@ from .calibration import (
     reset_calibration,
     save_calibration,
 )
-from .config import DEFAULT_API_HOST, DEFAULT_API_PORT, ensure_directories
+from .config import BASE_DIR, DEFAULT_API_HOST, DEFAULT_API_PORT, ensure_directories
 from .database import (
     create_preset,
     delete_preset,
@@ -406,6 +407,11 @@ async def telemetry_ws(websocket: WebSocket) -> None:
         await ws_manager.disconnect(websocket)
     except Exception:
         await ws_manager.disconnect(websocket)
+
+
+FRONTEND_DIST_DIR = BASE_DIR / "frontend" / "dist"
+if FRONTEND_DIST_DIR.is_dir():
+    app.mount("/", StaticFiles(directory=str(FRONTEND_DIST_DIR), html=True), name="frontend")
 
 
 if __name__ == "__main__":  # pragma: no cover

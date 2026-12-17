@@ -1,11 +1,4 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "buildCommand": "cd frontend && npm install && npm run build",
-  "outputDirectory": "frontend/dist",
-  "rewrites": [
-    {
-      "source": "/api/(.*)",
-      "destination": "/api/index.py"
-    }
-  ]
+  "buildCommand": "cd frontend && npm install && npm run build && node -e \"const fs=require('fs'); fs.rmSync('../public',{recursive:true,force:true}); fs.cpSync('dist','../public',{recursive:true});\""
 }

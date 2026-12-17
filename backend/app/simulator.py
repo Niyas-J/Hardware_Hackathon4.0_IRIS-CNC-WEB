@@ -99,6 +99,7 @@ class ProbePositions(BaseModel):
 
 class MachineSnapshot(BaseModel):
     mode: OperatingMode = OperatingMode.SIMULATED
+    data_source: str = "SIMULATION"
     is_simulated: bool = True
     stage: MeasurementStage = MeasurementStage.IDLE
     stage_index: int = 0
@@ -242,6 +243,7 @@ class SheetSimulator:
                 status=ver.status,
                 failure_reasons=ver.failure_reasons,
                 details={
+                    "data_source": "SIMULATION",
                     "measurement": meas.model_dump(mode="json"),
                     "verification": ver.model_dump(mode="json"),
                     "scenario": params.model_dump(mode="json"),
@@ -451,6 +453,7 @@ class SheetSimulator:
                 status=ver.status,
                 failure_reasons=ver.failure_reasons,
                 details={
+                    "data_source": "SIMULATION",
                     "measurement": meas.model_dump(mode="json"),
                     "verification": ver.model_dump(mode="json"),
                     "scenario": params.model_dump(mode="json"),
@@ -513,5 +516,21 @@ class SheetSimulator:
         self._snapshot.progress_percent = 0
         self._snapshot.probes = ProbePositions()
         self._snapshot.status_message = "Emergency STOP cleared manually. System idle in SIMULATED mode."
+        await self._emit()
+        return self._snapshot
+
+    async def stop_and_reset_for_live_mode(self) -> MachineSnapshot:
+        """Stop simulator engine and clear active simulated session data when entering LIVE HARDWARE mode."""
+        self._stop_event.set()
+        if self._task and not self._task.done():
+            self._task.cancel()
+        self._snapshot.running = False
+        self._snapshot.stage = MeasurementStage.IDLE
+        self._snapshot.stage_index = 0
+        self._snapshot.progress_percent = 0
+        self._snapshot.measurement = None
+        self._snapshot.verification = None
+        self._snapshot.probes = ProbePositions()
+        self._snapshot.status_message = "Simulation engine stopped. Live Hardware mode active."
         await self._emit()
         return self._snapshot

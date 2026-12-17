@@ -29,7 +29,21 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   getState: () =>
-    apiFetch<{ simulator: MachineSnapshot; hardware: HardwareStatus }>("/api/state"),
+    apiFetch<{
+      active_mode?: "SIMULATION" | "LIVE_HARDWARE";
+      simulator: MachineSnapshot;
+      hardware: HardwareStatus;
+    }>("/api/state"),
+  setMode: (mode: "SIMULATION" | "LIVE_HARDWARE", port?: string) =>
+    apiFetch<{
+      active_mode: "SIMULATION" | "LIVE_HARDWARE";
+      data_source: string;
+      simulator: MachineSnapshot;
+      hardware: HardwareStatus;
+    }>("/api/mode", {
+      method: "POST",
+      body: JSON.stringify(port ? { mode, port } : { mode }),
+    }),
   getHardwareStatus: () => apiFetch<HardwareStatus>("/api/hardware/status"),
   scanHardware: () => apiFetch<HardwareStatus>("/api/hardware/scan", { method: "POST" }),
   connectHardware: (port?: string) =>

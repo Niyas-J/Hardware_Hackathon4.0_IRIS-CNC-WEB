@@ -78,6 +78,7 @@ export interface ProbePositions {
 
 export interface MachineSnapshot {
   mode: "SIMULATED" | "HARDWARE";
+  data_source?: "SIMULATION" | "LIVE_HARDWARE";
   is_simulated: boolean;
   stage: MeasurementStage;
   stage_index: number;
@@ -108,6 +109,8 @@ export interface TelemetryEntry {
 export interface HardwareStatus {
   connected: boolean;
   connection_state?: "CONNECTED" | "DISCONNECTED";
+  data_source?: "LIVE_HARDWARE";
+  simulation_lock?: boolean;
   port: string | null;
   baud: number;
   firmware_stage_ready: boolean;

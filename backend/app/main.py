@@ -46,11 +46,13 @@ from .websocket import WebSocketManager
 ws_manager = WebSocketManager()
 simulator = SheetSimulator()
 serial_manager = SerialManager()
+active_operating_mode: str = "SIMULATION"  # "SIMULATION" | "LIVE_HARDWARE"
 
 # Ensure DB & config directory exist even in serverless environments where lifespan may vary
 ensure_directories()
 init_db()
 simulator.set_broadcaster(ws_manager.broadcast)
+serial_manager.set_simulation_lock(True)
 
 
 @asynccontextmanager
@@ -115,7 +117,8 @@ def health() -> dict[str, Any]:
         "ok": True,
         "app": "IRIS-IQ-STUDIO",
         "stage": 1,
-        "mode": OperatingMode.SIMULATED.value,
+        "mode": active_operating_mode,
+        "data_source": active_operating_mode,
         "hardware_connected": serial_manager.get_status().connected,
         "safety_notice": HARDWARE_POWER_CUTOFF_NOTICE,
     }
@@ -124,8 +127,42 @@ def health() -> dict[str, Any]:
 @app.get("/api/state")
 def get_state() -> dict[str, Any]:
     return {
+        "active_mode": active_operating_mode,
         "simulator": simulator.get_snapshot().model_dump(mode="json"),
         "hardware": serial_manager.get_status().model_dump(mode="json"),
+    }
+
+
+class OperatingModeRequest(BaseModel):
+    mode: str = Field(..., pattern="^(SIMULATION|LIVE_HARDWARE)$")
+    port: str | None = None
+
+
+@app.post("/api/mode")
+async def set_operating_mode(req: OperatingModeRequest) -> dict[str, Any]:
+    global active_operating_mode
+    if req.mode == "SIMULATION":
+        active_operating_mode = "SIMULATION"
+        hw = serial_manager.set_simulation_lock(True)
+        return {
+            "active_mode": active_operating_mode,
+            "data_source": "SIMULATION",
+            "simulator": simulator.get_snapshot().model_dump(mode="json"),
+            "hardware": hw.model_dump(mode="json"),
+        }
+
+    # LIVE_HARDWARE transition sequence:
+    # 1. Stop simulation engine & clear active simulated dashboard data
+    snap = await simulator.stop_and_reset_for_live_mode()
+    # 2. Unlock serial bridge, scan USB (DFU + COM), attempt handshake if COM exists
+    active_operating_mode = "LIVE_HARDWARE"
+    serial_manager.set_simulation_lock(False)
+    hw = serial_manager.connect(port=req.port)
+    return {
+        "active_mode": active_operating_mode,
+        "data_source": "LIVE_HARDWARE",
+        "simulator": snap.model_dump(mode="json"),
+        "hardware": hw.model_dump(mode="json"),
     }
 
 
@@ -145,6 +182,9 @@ class HardwareConnectRequest(BaseModel):
 
 @app.post("/api/hardware/connect")
 def connect_hardware(req: HardwareConnectRequest | None = None) -> dict[str, Any]:
+    global active_operating_mode
+    active_operating_mode = "LIVE_HARDWARE"
+    serial_manager.set_simulation_lock(False)
     port = req.port if req else None
     return serial_manager.connect(port=port).model_dump(mode="json")
 

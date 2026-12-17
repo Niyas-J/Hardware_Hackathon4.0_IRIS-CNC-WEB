@@ -25,11 +25,13 @@ import type {
 } from "../types/sheetiq";
 
 interface DashboardPageProps {
+  activeMode: "SIMULATION" | "LIVE_HARDWARE";
   snapshot: MachineSnapshot;
   hardware: HardwareStatus | null;
   presets: JobPreset[];
   scenarios: SimulatedSheetParams[];
   calibration: CalibrationConfig | null;
+  onSetMode: (mode: "SIMULATION" | "LIVE_HARDWARE", port?: string) => Promise<void>;
   onRunSimulator: (opts: {
     presetId: number;
     scenarioId?: string;
@@ -61,18 +63,19 @@ const ReadingRow: React.FC<{ label: string; stats: PointReadingStats }> = ({
 );
 
 export const DashboardPage: React.FC<DashboardPageProps> = ({
+  activeMode,
   snapshot,
   hardware,
   presets,
   scenarios,
   calibration,
+  onSetMode,
   onRunSimulator,
   onScanHardware,
   onConnectHardware,
   onDisconnectHardware,
   onSendHardwareCommand,
 }) => {
-  const [dashboardMode, setDashboardMode] = useState<"SIMULATION" | "HARDWARE">("SIMULATION");
   const [selectedPort, setSelectedPort] = useState("");
   const [hwBusy, setHwBusy] = useState(false);
   const [jogAxis, setJogAxis] = useState<"A" | "B" | "L" | "T">("A");
@@ -156,7 +159,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          {dashboardMode === "SIMULATION" ? (
+          {activeMode === "SIMULATION" ? (
             <span className="badge badge-simulated">
               <FlaskConical size={13} />
               SIMULATION MODE
@@ -168,10 +171,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             </span>
           )}
           <span style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
-            {dashboardMode === "SIMULATION"
-              ? "Displaying offline simulator results only (never presented as real STM32 readings)."
+            {activeMode === "SIMULATION"
+              ? 'data_source: "SIMULATION" — Virtual STM32 controller active; physical serial disabled.'
               : hardware?.connected
-              ? `Live STM32C5 telemetry on ${hardware.port} @ ${hardware.baud} baud.`
+              ? `data_source: "LIVE_HARDWARE" — ${hardware.port} @ ${hardware.baud} baud.`
               : hardware?.message || "Connect STM32C5 USB-CDC port to enable live telemetry."}
           </span>
         </div>
@@ -179,22 +182,22 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         <div className="segmented" style={{ width: 290 }}>
           <button
             type="button"
-            className={`segmented-item ${dashboardMode === "SIMULATION" ? "active" : ""}`}
-            onClick={() => setDashboardMode("SIMULATION")}
+            className={`segmented-item ${activeMode === "SIMULATION" ? "active" : ""}`}
+            onClick={() => void handleHwAction(() => onSetMode("SIMULATION"))}
           >
             Simulation
           </button>
           <button
             type="button"
-            className={`segmented-item ${dashboardMode === "HARDWARE" ? "active" : ""}`}
-            onClick={() => setDashboardMode("HARDWARE")}
+            className={`segmented-item ${activeMode === "LIVE_HARDWARE" ? "active" : ""}`}
+            onClick={() => void handleHwAction(() => onSetMode("LIVE_HARDWARE", selectedPort || undefined))}
           >
             Live Hardware
           </button>
         </div>
       </div>
 
-      {dashboardMode === "HARDWARE" ? (
+      {activeMode === "LIVE_HARDWARE" ? (
         <>
           <div className="kpi-grid">
             <div className="kpi-card accent-border">

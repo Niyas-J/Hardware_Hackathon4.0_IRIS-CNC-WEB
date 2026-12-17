@@ -12,8 +12,18 @@ def test_health_and_honest_hardware_status():
         assert res.status_code == 200
         body = res.json()
         assert body["ok"] is True
-        assert body["mode"] == "SIMULATED"
+        assert body["mode"] == "SIMULATION"
+        assert body["data_source"] == "SIMULATION"
         assert body["hardware_connected"] is False
+
+        live = client.post("/api/mode", json={"mode": "LIVE_HARDWARE"}).json()
+        assert live["active_mode"] == "LIVE_HARDWARE"
+        assert live["data_source"] == "LIVE_HARDWARE"
+        assert live["hardware"]["connected"] is False
+
+        back = client.post("/api/mode", json={"mode": "SIMULATION"}).json()
+        assert back["active_mode"] == "SIMULATION"
+        assert back["hardware"]["simulation_lock"] is True
 
         hw = client.get("/api/hardware/status").json()
         assert hw["connected"] is False

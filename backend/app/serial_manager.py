@@ -62,6 +62,8 @@ class TelemetryEntry(BaseModel):
 class HardwareConnectionStatus(BaseModel):
     connected: bool
     connection_state: str = "DISCONNECTED"  # "CONNECTED" | "DISCONNECTED"
+    data_source: str = "LIVE_HARDWARE"
+    simulation_lock: bool = False
     port: str | None = None
     baud: int = DEFAULT_SERIAL_BAUD
     firmware_stage_ready: bool = False
@@ -163,6 +165,7 @@ class SerialManager:
         self._selected_port: str | None = None
         self._serial_conn: Any = None
         self._connected: bool = False
+        self._simulation_lock: bool = False
         self._dfu_detected: bool = False
         self._dfu_serial: str | None = None
         self._stlink_detected: bool = False
@@ -184,6 +187,14 @@ class SerialManager:
     def set_broadcaster(self, cb: Callable[[dict[str, Any]], Awaitable[None]], loop: Any = None) -> None:
         self._ws_callback = cb
         self._loop = loop
+
+    def set_simulation_lock(self, active: bool) -> HardwareConnectionStatus:
+        """When SIMULATION mode is active, never open physical serial ports."""
+        self._simulation_lock = active
+        if active:
+            with self._conn_lock:
+                self._close_unlocked()
+        return self.refresh_status(probe_dfu=False)
 
     def _record_entry(self, direction: str, raw: str, parsed: dict[str, Any] | None = None) -> None:
         entry = TelemetryEntry(
@@ -341,7 +352,7 @@ class SerialManager:
 
     def connect(self, port: str | None = None) -> HardwareConnectionStatus:
         """Attempt real two-way USB-CDC connection and PING handshake."""
-        if IS_VERCEL:
+        if IS_VERCEL or self._simulation_lock:
             return self.refresh_status(probe_dfu=False)
         if port:
             self._open_port(port)
@@ -419,11 +430,29 @@ class SerialManager:
         normalized = {k: v for k, v in payload.items() if k not in ("cmd", "command")}
         normalized["command"] = cmd
 
+        if self._simulation_lock:
+            return {
+                "ok": False,
+                "status": "SIMULATION_LOCK",
+                "error_code": ErrorCode.HARDWARE_NOT_READY.value,
+                "message": "Physical serial connection is disabled while SIMULATION MODE is active. Switch to LIVE HARDWARE mode first.",
+                "requested_cmd": cmd,
+            }
+
         if not self._connected or self._serial_conn is None:
             if not IS_VERCEL:
                 for candidate in self.scan_ports():
                     if self._open_port(candidate.device):
                         break
+
+        if self._simulation_lock:
+            return {
+                "ok": False,
+                "status": "SIMULATION_LOCK",
+                "error_code": ErrorCode.HARDWARE_NOT_READY.value,
+                "message": "Physical serial connection is disabled while SIMULATION MODE is active. Switch to LIVE HARDWARE mode first.",
+                "requested_cmd": cmd,
+            }
 
         if not self._connected or self._serial_conn is None:
             status = self.refresh_status(probe_dfu=False)
@@ -438,6 +467,7 @@ class SerialManager:
         timeout_s = 3.0 if cmd in ("HOME", "MEASURE", "ZERO_BED") else 1.0
         resp = self._write_and_wait(normalized, timeout_s=timeout_s)
         resp.setdefault("requested_cmd", cmd)
+        resp.setdefault("data_source", "LIVE_HARDWARE")
         if "ok" not in resp:
             resp["ok"] = not bool(resp.get("error_code"))
         return resp
@@ -506,6 +536,8 @@ class SerialManager:
         self._last_status = HardwareConnectionStatus(
             connected=self._connected,
             connection_state="CONNECTED" if self._connected else "DISCONNECTED",
+            data_source="LIVE_HARDWARE",
+            simulation_lock=self._simulation_lock,
             port=self._selected_port,
             baud=DEFAULT_SERIAL_BAUD,
             firmware_stage_ready=self._connected,

@@ -74,6 +74,7 @@ const INITIAL_SNAPSHOT: MachineSnapshot = {
 
 export function App() {
   const [tab, setTab] = useState<TabId>("dashboard");
+  const [activeMode, setActiveMode] = useState<"SIMULATION" | "LIVE_HARDWARE">("SIMULATION");
   const [snapshot, setSnapshot] = useState<MachineSnapshot>(INITIAL_SNAPSHOT);
   const [hardware, setHardware] = useState<HardwareStatus | null>(null);
   const [presets, setPresets] = useState<JobPreset[]>([]);
@@ -91,6 +92,7 @@ export function App() {
         api.getScenarios(),
         api.getCalibration(),
       ]);
+      if (stateRes.active_mode) setActiveMode(stateRes.active_mode);
       setSnapshot(stateRes.simulator);
       setHardware(stateRes.hardware);
       setPresets(presetList);
@@ -260,12 +262,21 @@ export function App() {
     { id: "history", label: "History & Reports", icon: <FileText size={15} /> },
   ];
 
+  const handleSetMode = async (mode: "SIMULATION" | "LIVE_HARDWARE", port?: string) => {
+    const res = await api.setMode(mode, port);
+    setActiveMode(res.active_mode);
+    setSnapshot(res.simulator);
+    setHardware(res.hardware);
+  };
+
   const handleScanHardware = async () => {
     setHardware(await api.scanHardware());
   };
 
   const handleConnectHardware = async (port?: string) => {
-    setHardware(await api.connectHardware(port));
+    const hw = await api.connectHardware(port);
+    setActiveMode("LIVE_HARDWARE");
+    setHardware(hw);
   };
 
   const handleDisconnectHardware = async () => {
@@ -281,6 +292,7 @@ export function App() {
   return (
     <div className="app-shell">
       <TopBar
+        activeMode={activeMode}
         snapshot={snapshot}
         hardware={hardware}
         onStop={handleStop}
@@ -336,11 +348,13 @@ export function App() {
 
         {tab === "dashboard" && (
           <DashboardPage
+            activeMode={activeMode}
             snapshot={snapshot}
             hardware={hardware}
             presets={presets}
             scenarios={scenarios}
             calibration={calibration}
+            onSetMode={handleSetMode}
             onRunSimulator={handleRunSimulator}
             onScanHardware={handleScanHardware}
             onConnectHardware={handleConnectHardware}

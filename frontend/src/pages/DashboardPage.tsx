@@ -19,6 +19,7 @@ import type {
   CalibrationConfig,
   HardwareStatus,
   JobPreset,
+  LiveHardwareState,
   MachineSnapshot,
   PointReadingStats,
   SimulatedSheetParams,
@@ -27,6 +28,7 @@ import type {
 interface DashboardPageProps {
   activeMode: "SIMULATION" | "LIVE_HARDWARE";
   snapshot: MachineSnapshot;
+  liveState: LiveHardwareState | null;
   hardware: HardwareStatus | null;
   presets: JobPreset[];
   scenarios: SimulatedSheetParams[];
@@ -65,6 +67,7 @@ const ReadingRow: React.FC<{ label: string; stats: PointReadingStats }> = ({
 export const DashboardPage: React.FC<DashboardPageProps> = ({
   activeMode,
   snapshot,
+  liveState,
   hardware,
   presets,
   scenarios,
@@ -142,8 +145,64 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   };
 
   const lastTel = (hardware?.last_telemetry || {}) as Record<string, unknown>;
-  const motorData = (lastTel.motors || lastTel.axes || {}) as Record<string, unknown>;
-  const switchData = (lastTel.switches || {}) as Record<string, unknown>;
+  const motorData = liveState?.motors ?? ((lastTel.motors || lastTel.axes || { A: 0, B: 0, L: 0, T: 0 }) as Record<string, number>);
+  const motorSignals = liveState?.motor_signals ?? { A: "IDLE", B: "IDLE", L: "IDLE", T: "IDLE" };
+  const switchData = liveState?.switches ?? ((lastTel.switches || {}) as Record<string, unknown>);
+  const selectedPreset = presets.find((p) => p.id === effectivePresetId) ?? presets[0];
+
+  const liveSnapshot: MachineSnapshot = {
+    mode: "HARDWARE",
+    data_source: "LIVE_HARDWARE",
+    is_simulated: false,
+    stage: liveState?.stage ?? (hardware?.connected ? "IDLE" : "IDLE"),
+    stage_index: liveState?.stage_index ?? 0,
+    total_stages: liveState?.total_stages ?? 7,
+    progress_percent: liveState?.progress_percent ?? 0,
+    running: Boolean(liveState?.running),
+    emergency_stop_active: Boolean(liveState?.emergency_stop_active),
+    status_message:
+      liveState?.status_message ||
+      hardware?.message ||
+      "Connect STM32C5 USB-CDC port to enable live telemetry.",
+    error_code: hardware?.error_code ?? null,
+    active_scenario: {
+      scenario_id: "live_hardware",
+      label: selectedPreset?.name ?? "Physical Sheet",
+      origin_x_mm: liveState?.origin_x_mm ?? 26,
+      origin_y_mm: liveState?.origin_y_mm ?? 22,
+      skew_deg: liveState?.skew_deg ?? 0,
+      thickness_mm: liveState?.thickness_mm ?? selectedPreset?.expected_thickness_mm ?? 3.0,
+      sheet_width_mm: selectedPreset?.workpiece_width_mm ?? 200,
+      sheet_height_mm: selectedPreset?.workpiece_height_mm ?? 150,
+      noise_mm: 0,
+    },
+    active_preset_id: effectivePresetId,
+    active_preset_name: selectedPreset?.name ?? liveState?.active_preset_name ?? "MDF 3mm Standard",
+    probes: liveState?.probes ?? {
+      A_y_mm: 0,
+      B_y_mm: 0,
+      L_x_mm: 0,
+      T_z_mm: 25,
+      active_axis: liveState?.active_axis ?? null,
+    },
+    measurement: liveState?.measurement ?? null,
+    verification: liveState?.verification ?? null,
+    last_run_id: liveState?.last_run_id ?? null,
+    updated_at: liveState?.timestamp ?? new Date().toISOString(),
+    safety_notice: snapshot.safety_notice,
+  };
+
+  const liveMeas = liveSnapshot.measurement;
+  const liveVer = liveSnapshot.verification;
+  const homeState = String(switchData.HOME ?? "UNKNOWN").toUpperCase();
+  const probeState = String(switchData.PROBE ?? "UNKNOWN").toUpperCase();
+
+  const MOTOR_META: Array<{ axis: "A" | "B" | "L" | "T"; role: string; pins: string; stepsPerMm: number }> = [
+    { axis: "A", role: "Bottom-Left", pins: "PA0-PA3", stepsPerMm: calibration?.steps_per_mm.A ?? 65.36 },
+    { axis: "B", role: "Bottom-Right", pins: "PA4-PB0", stepsPerMm: calibration?.steps_per_mm.B ?? 65.36 },
+    { axis: "L", role: "Left Edge", pins: "PB15/5/6/PA15", stepsPerMm: calibration?.steps_per_mm.L ?? 65.36 },
+    { axis: "T", role: "Thickness", pins: "SCK/MO/MI/SCL", stepsPerMm: calibration?.steps_per_mm.T ?? 65.36 },
+  ];
 
   return (
     <>
@@ -200,82 +259,272 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
       {activeMode === "LIVE_HARDWARE" ? (
         <>
+          {/* 6 Live Measurement & Connection Output Cards */}
           <div className="kpi-grid">
             <div className="kpi-card accent-border">
-              <div className="kpi-label">STM32 Connection</div>
+              <div className="kpi-label">Skew Angle (Live)</div>
+              <div className="kpi-value mono">
+                {liveState?.skew_deg !== null && liveState?.skew_deg !== undefined
+                  ? `${liveState.skew_deg >= 0 ? "+" : ""}${liveState.skew_deg.toFixed(3)}°`
+                  : "--"}
+              </div>
+              <div className="kpi-sub">
+                {liveState?.skew_deg !== null && liveState?.skew_deg !== undefined
+                  ? liveState.skew_deg >= 0
+                    ? "Anticlockwise (+) rotation"
+                    : "Clockwise (-) rotation"
+                  : "Awaiting physical MEASURE"}
+              </div>
+            </div>
+
+            <div className="kpi-card">
+              <div className="kpi-label">Origin X (Live)</div>
+              <div className="kpi-value mono">
+                {liveState?.origin_x_mm !== null && liveState?.origin_x_mm !== undefined
+                  ? `${liveState.origin_x_mm.toFixed(2)} mm`
+                  : "--"}
+              </div>
+              <div className="kpi-sub">Calculated physical corner_x</div>
+            </div>
+
+            <div className="kpi-card">
+              <div className="kpi-label">Origin Y (Live)</div>
+              <div className="kpi-value mono">
+                {liveState?.origin_y_mm !== null && liveState?.origin_y_mm !== undefined
+                  ? `${liveState.origin_y_mm.toFixed(2)} mm`
+                  : "--"}
+              </div>
+              <div className="kpi-sub">Calculated physical corner_y</div>
+            </div>
+
+            <div className="kpi-card">
+              <div className="kpi-label">Thickness (Live)</div>
+              <div className="kpi-value mono">
+                {liveState?.thickness_mm !== null && liveState?.thickness_mm !== undefined
+                  ? `${liveState.thickness_mm.toFixed(3)} mm`
+                  : "--"}
+              </div>
+              <div className="kpi-sub">Axis T calibrated median</div>
+            </div>
+
+            <div className="kpi-card">
+              <div className="kpi-label">Material Verification</div>
               <div style={{ marginTop: 4 }}>
-                <span className={`badge ${hardware?.connected ? "badge-pass" : "badge-fail"}`} style={{ fontSize: 16, padding: "6px 12px" }}>
+                {liveVer ? (
+                  <span
+                    className={`badge ${liveVer.passed ? "badge-pass" : "badge-fail"}`}
+                    style={{ fontSize: 18, padding: "6px 14px" }}
+                  >
+                    {liveVer.status}
+                  </span>
+                ) : (
+                  <span className="kpi-value mono" style={{ fontSize: 20, color: "var(--text-muted)" }}>
+                    PENDING
+                  </span>
+                )}
+              </div>
+              <div className="kpi-sub" style={{ marginTop: 4 }}>
+                {liveVer ? liveVer.summary : `Preset: ${selectedPreset?.name ?? "Default"}`}
+              </div>
+            </div>
+
+            <div className="kpi-card">
+              <div className="kpi-label">STM32C5 Hardware Link</div>
+              <div style={{ marginTop: 4 }}>
+                <span
+                  className={`badge ${hardware?.connected ? "badge-pass" : "badge-fail"}`}
+                  style={{ fontSize: 15, padding: "5px 11px" }}
+                >
                   {hardware?.connected ? "CONNECTED" : "DISCONNECTED"}
                 </span>
               </div>
-              <div className="kpi-sub mono">{hardware?.port || "No USB-CDC COM port"}</div>
-            </div>
-
-            <div className="kpi-card">
-              <div className="kpi-label">USB Interface</div>
-              <div className="kpi-value mono" style={{ fontSize: 17 }}>
-                {hardware?.connected
-                  ? "USB-CDC"
-                  : hardware?.dfu_detected
-                  ? "USB DFU (0483:DF11)"
-                  : "NONE"}
-              </div>
-              <div className="kpi-sub">
-                {hardware?.dfu_serial ? `SN: ${hardware.dfu_serial}` : "115200 baud JSON"}
-              </div>
-            </div>
-
-            <div className="kpi-card">
-              <div className="kpi-label">Firmware Info</div>
-              <div className="kpi-value mono" style={{ fontSize: 16 }}>
-                {String(hardware?.firmware_info?.device || "Unavailable")}
-              </div>
               <div className="kpi-sub mono">
-                {hardware?.firmware_info?.firmware_version
-                  ? `v${String(hardware.firmware_info.firmware_version)} • ${String(hardware.firmware_info.board || "STM32C5")}`
-                  : "Flash STM32CubeC5 USB-CDC firmware"}
+                {hardware?.connected
+                  ? `${hardware.port} • ${String(hardware?.firmware_info?.board || "STM32C5")}`
+                  : hardware?.dfu_detected
+                  ? `DFU 0483:DF11 (${hardware.dfu_serial || "Bootloader"})`
+                  : "No USB-CDC COM port"}
               </div>
-            </div>
-
-            <div className="kpi-card">
-              <div className="kpi-label">Motor Positions (Steps)</div>
-              <div className="kpi-value mono" style={{ fontSize: 15 }}>
-                A:{String(motorData.A ?? "--")} B:{String(motorData.B ?? "--")} L:{String(motorData.L ?? "--")} T:{String(motorData.T ?? "--")}
-              </div>
-              <div className="kpi-sub">Live STM32C5 step counters</div>
-            </div>
-
-            <div className="kpi-card">
-              <div className="kpi-label">Switches (HOME / PROBE)</div>
-              <div className="kpi-value mono" style={{ fontSize: 16 }}>
-                {String(switchData.HOME ?? "--")} / {String(switchData.PROBE ?? "--")}
-              </div>
-              <div className="kpi-sub">Shared INPUT_PULLUP switch state</div>
-            </div>
-
-            <div className="kpi-card">
-              <div className="kpi-label">Live Skew / Thickness</div>
-              <div className="kpi-value mono" style={{ fontSize: 18 }}>
-                {lastTel.skew_deg !== undefined ? `${Number(lastTel.skew_deg).toFixed(2)}°` : "--"} |{" "}
-                {lastTel.thickness_mm !== undefined ? `${Number(lastTel.thickness_mm).toFixed(2)} mm` : "--"}
-              </div>
-              <div className="kpi-sub">Measured by physical STM32C5</div>
             </div>
           </div>
 
+          {/* Live 7-Stage Progress Bar */}
+          <ProgressStepper snapshot={liveSnapshot} />
+
+          {/* Main Split: Live Machine Bed Visualizer + Switch/Motor Signals & Controls */}
           <div className="grid-2">
+            <MachineVisualizer
+              snapshot={liveSnapshot}
+              calibration={calibration}
+              liveState={liveState}
+            />
+
             <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               <div className="card-header" style={{ marginBottom: 0 }}>
                 <span className="card-title">
                   <Cpu size={15} color="#ff7a1a" />
-                  USB Device Detection &amp; Connection
+                  Live Switch, Motor Signal &amp; USB Control
+                </span>
+                <span className={`badge ${hardware?.connected ? "badge-hw-on" : "badge-fail"}`}>
+                  {hardware?.connected ? "ONLINE" : hardware?.dfu_detected ? "DFU MODE" : "OFFLINE"}
                 </span>
               </div>
 
+              {/* Switch Detection Panel */}
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                <div
+                  style={{
+                    padding: "10px 12px",
+                    borderRadius: 10,
+                    background:
+                      homeState === "PRESSED"
+                        ? "rgba(255, 69, 58, 0.14)"
+                        : homeState === "RELEASED"
+                        ? "rgba(48, 209, 88, 0.09)"
+                        : "var(--bg-inset)",
+                    border: `1px solid ${
+                      homeState === "PRESSED"
+                        ? "rgba(255, 69, 58, 0.55)"
+                        : homeState === "RELEASED"
+                        ? "rgba(48, 209, 88, 0.35)"
+                        : "var(--border-hairline)"
+                    }`,
+                  }}
+                >
+                  <div className="kpi-label" style={{ fontSize: 10.5 }}>
+                    HOME SWITCH (SDA • A/B/L)
+                  </div>
+                  <div
+                    className="mono"
+                    style={{
+                      fontSize: 14,
+                      fontWeight: 700,
+                      marginTop: 2,
+                      color:
+                        homeState === "PRESSED"
+                          ? "#ff6961"
+                          : homeState === "RELEASED"
+                          ? "#4ade80"
+                          : "var(--text-muted)",
+                    }}
+                  >
+                    {homeState}
+                    {liveState?.triggered_axis && homeState === "PRESSED"
+                      ? ` (${liveState.triggered_axis})`
+                      : ""}
+                  </div>
+                </div>
+
+                <div
+                  style={{
+                    padding: "10px 12px",
+                    borderRadius: 10,
+                    background:
+                      probeState === "PRESSED"
+                        ? "rgba(255, 122, 26, 0.16)"
+                        : probeState === "RELEASED"
+                        ? "rgba(48, 209, 88, 0.09)"
+                        : "var(--bg-inset)",
+                    border: `1px solid ${
+                      probeState === "PRESSED"
+                        ? "rgba(255, 122, 26, 0.6)"
+                        : probeState === "RELEASED"
+                        ? "rgba(48, 209, 88, 0.35)"
+                        : "var(--border-hairline)"
+                    }`,
+                  }}
+                >
+                  <div className="kpi-label" style={{ fontSize: 10.5 }}>
+                    PROBE SWITCH (RX • A/B/L/T)
+                  </div>
+                  <div
+                    className="mono"
+                    style={{
+                      fontSize: 14,
+                      fontWeight: 700,
+                      marginTop: 2,
+                      color:
+                        probeState === "PRESSED"
+                          ? "#ff9f5a"
+                          : probeState === "RELEASED"
+                          ? "#4ade80"
+                          : "var(--text-muted)",
+                    }}
+                  >
+                    {probeState}
+                    {liveState?.triggered_axis && probeState === "PRESSED"
+                      ? ` (${liveState.triggered_axis})`
+                      : ""}
+                  </div>
+                </div>
+              </div>
+
+              {/* 4-Axis Motor Signal Strip */}
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 6 }}>
+                {MOTOR_META.map(({ axis, role, pins, stepsPerMm }) => {
+                  const steps = Number(motorData[axis] ?? 0);
+                  const mmVal = steps / (stepsPerMm || 65.36);
+                  const sig = String(motorSignals[axis] ?? "IDLE").toUpperCase();
+                  const isActive = sig === "ACTIVE" || sig.includes("HIT");
+                  return (
+                    <div
+                      key={axis}
+                      style={{
+                        padding: "8px 9px",
+                        borderRadius: 9,
+                        background: isActive ? "rgba(255, 122, 26, 0.14)" : "var(--bg-inset)",
+                        border: `1px solid ${
+                          isActive ? "rgba(255, 122, 26, 0.55)" : "var(--border-hairline)"
+                        }`,
+                      }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                        <strong className="mono" style={{ fontSize: 12.5 }}>
+                          Motor {axis}
+                        </strong>
+                        <span
+                          className="mono"
+                          style={{
+                            fontSize: 10,
+                            fontWeight: 700,
+                            color: isActive ? "#ff9f5a" : sig === "HOMED" ? "#4ade80" : "var(--text-muted)",
+                          }}
+                        >
+                          {sig}
+                        </span>
+                      </div>
+                      <div className="mono" style={{ fontSize: 12, marginTop: 3 }}>
+                        {steps} st ({mmVal.toFixed(1)}mm)
+                      </div>
+                      <div className="mono" style={{ fontSize: 9.5, color: "var(--text-muted)", marginTop: 1 }}>
+                        {role} • {pins}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Preset Selection for Physical Verification */}
+              <div>
+                <label className="field-label">Target Material Preset (for Live Verification)</label>
+                <select
+                  className="select"
+                  value={effectivePresetId}
+                  onChange={(e) => setSelectedPresetId(Number(e.target.value))}
+                >
+                  {presets.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} — {p.expected_thickness_mm.toFixed(2)} ± {p.thickness_tolerance_mm.toFixed(2)} mm | Max Skew ±{p.max_skew_deg}°
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* USB Port Controls */}
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                 <select
                   className="select mono"
-                  style={{ flex: 1, minWidth: 180 }}
+                  style={{ flex: 1, minWidth: 160 }}
                   value={selectedPort}
                   onChange={(e) => setSelectedPort(e.target.value)}
                 >
@@ -323,9 +572,15 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   <button
                     key={cmd}
                     type="button"
-                    className={`btn ${cmd === "STOP" ? "btn-danger" : ""}`}
+                    className={`btn ${cmd === "STOP" ? "btn-danger" : cmd === "MEASURE" ? "btn-primary" : ""}`}
                     disabled={hwBusy}
-                    onClick={() => void runHwCmd({ command: cmd })}
+                    onClick={() =>
+                      void runHwCmd(
+                        cmd === "MEASURE"
+                          ? { command: cmd, preset_id: effectivePresetId }
+                          : { command: cmd }
+                      )
+                    }
                   >
                     {cmd}
                   </button>
@@ -335,7 +590,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                 <select
                   className="select mono"
-                  style={{ width: 95 }}
+                  style={{ width: 92 }}
                   value={jogAxis}
                   onChange={(e) => setJogAxis(e.target.value as "A" | "B" | "L" | "T")}
                 >
@@ -346,7 +601,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 </select>
                 <select
                   className="select mono"
-                  style={{ width: 120 }}
+                  style={{ width: 118 }}
                   value={jogDirection}
                   onChange={(e) => setJogDirection(Number(e.target.value) as 1 | -1)}
                 >
@@ -355,7 +610,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 </select>
                 <input
                   className="input mono"
-                  style={{ width: 95 }}
+                  style={{ width: 85 }}
                   type="number"
                   min={1}
                   value={jogSteps}
@@ -395,61 +650,124 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     borderRadius: 10,
                     background: "var(--bg-inset)",
                     border: "1px solid var(--border-hairline)",
-                    fontSize: 12,
+                    fontSize: 11.5,
                     wordBreak: "break-word",
                   }}
                 >
                   {hwCmdMsg}
                 </div>
               )}
-            </div>
 
-            <div className="card" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              <div className="card-header" style={{ marginBottom: 0 }}>
+              {liveVer && (
+                <div
+                  style={{
+                    padding: 10,
+                    borderRadius: 8,
+                    background: liveVer.passed ? "rgba(34,197,94,0.08)" : "rgba(239,68,68,0.1)",
+                    border: `1px solid ${liveVer.passed ? "rgba(34,197,94,0.4)" : "rgba(239,68,68,0.45)"}`,
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700 }}>
+                    {liveVer.passed ? (
+                      <CheckCircle2 size={16} color="#4ade80" />
+                    ) : (
+                      <AlertTriangle size={16} color="#f87171" />
+                    )}
+                    <span>{liveVer.passed ? "PHYSICAL VERIFICATION PASSED" : "PHYSICAL VERIFICATION FAILED"}</span>
+                  </div>
+                  <div style={{ fontSize: 12, color: "var(--text-secondary)", marginTop: 4 }}>
+                    {liveVer.summary}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Live Raw Measurement Output & 3-Reading Diagnostics */}
+          {liveMeas && (
+            <div className="card">
+              <div className="card-header">
                 <span className="card-title">
-                  <Terminal size={15} color="#ff7a1a" />
-                  Live STM32C5 Serial Monitor (JSON)
+                  <Activity size={15} color="#f97316" />
+                  Live Physical Measurement Output &amp; 3-Reading Diagnostics
+                </span>
+                <span className="mono" style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                  XA={liveMeas.XA_mm}mm | XB={liveMeas.XB_mm}mm | YL={liveMeas.YL_mm}mm | m={liveMeas.slope_m.toFixed(6)}
                 </span>
               </div>
-
-              <div
-                className="mono"
-                style={{
-                  minHeight: 190,
-                  maxHeight: 260,
-                  overflowY: "auto",
-                  padding: 12,
-                  borderRadius: 12,
-                  background: "#070709",
-                  border: "1px solid var(--border-hairline)",
-                  fontSize: 11.5,
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 5,
-                }}
-              >
-                {hardware?.recent_telemetry && hardware.recent_telemetry.length > 0 ? (
-                  hardware.recent_telemetry.map((entry, idx) => (
-                    <div
-                      key={idx}
-                      style={{
-                        color:
-                          entry.direction === "TX"
-                            ? "#ff9f5a"
-                            : entry.direction === "EVENT"
-                            ? "#ff6961"
-                            : "#4ade80",
-                      }}
-                    >
-                      [{entry.direction}] {entry.raw}
-                    </div>
-                  ))
-                ) : (
-                  <div style={{ color: "var(--text-muted)" }}>
-                    No live STM32C5 JSON telemetry received yet.
-                  </div>
-                )}
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Axis / Point</th>
+                      <th>3 Individual Readings</th>
+                      <th>Median Used</th>
+                      <th>Spread (Max - Min)</th>
+                      <th>Stability</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <ReadingRow label="Probe A (yA)" stats={liveMeas.yA_stats} />
+                    <ReadingRow label="Probe B (yB)" stats={liveMeas.yB_stats} />
+                    <ReadingRow label="Probe L (xL)" stats={liveMeas.xL_stats} />
+                    <ReadingRow label="Probe T (Thickness)" stats={liveMeas.thickness_stats} />
+                  </tbody>
+                </table>
               </div>
+            </div>
+          )}
+
+          {/* Live Serial Monitor */}
+          <div className="card" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <div className="card-header" style={{ marginBottom: 0 }}>
+              <span className="card-title">
+                <Terminal size={15} color="#ff7a1a" />
+                Live STM32C5 Serial Monitor (JSON • Auto-polling STATUS when connected)
+              </span>
+              <span className="mono" style={{ fontSize: 11.5, color: "var(--text-secondary)" }}>
+                {hardware?.firmware_info?.device
+                  ? `${String(hardware.firmware_info.device)} v${String(hardware.firmware_info.firmware_version ?? "?")}`
+                  : "No live serial frames yet"}
+              </span>
+            </div>
+
+            <div
+              className="mono"
+              style={{
+                minHeight: 130,
+                maxHeight: 220,
+                overflowY: "auto",
+                padding: 12,
+                borderRadius: 12,
+                background: "#070709",
+                border: "1px solid var(--border-hairline)",
+                fontSize: 11.5,
+                display: "flex",
+                flexDirection: "column",
+                gap: 5,
+              }}
+            >
+              {hardware?.recent_telemetry && hardware.recent_telemetry.length > 0 ? (
+                hardware.recent_telemetry.map((entry, idx) => (
+                  <div
+                    key={idx}
+                    style={{
+                      color:
+                        entry.direction === "TX"
+                          ? "#ff9f5a"
+                          : entry.direction === "EVENT"
+                          ? "#ff6961"
+                          : "#4ade80",
+                    }}
+                  >
+                    [{entry.direction}] {entry.raw}
+                  </div>
+                ))
+              ) : (
+                <div style={{ color: "var(--text-muted)" }}>
+                  No live STM32C5 JSON telemetry received yet.
+                </div>
+              )}
             </div>
           </div>
         </>

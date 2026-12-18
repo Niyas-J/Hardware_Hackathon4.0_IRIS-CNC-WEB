@@ -55,6 +55,7 @@ active_operating_mode: str = "SIMULATION"  # "SIMULATION" | "LIVE_HARDWARE"
 ensure_directories()
 init_db()
 simulator.set_broadcaster(ws_manager.broadcast)
+serial_manager.set_telemetry_callback(live_hardware_engine.handle_telemetry_event)
 live_hardware_engine.stop_and_disconnect()
 
 
@@ -66,6 +67,7 @@ async def lifespan(_app: FastAPI):
     init_db()
     simulator.set_broadcaster(ws_manager.broadcast)
     serial_manager.set_broadcaster(ws_manager.broadcast, loop=asyncio.get_running_loop())
+    serial_manager.set_telemetry_callback(live_hardware_engine.handle_telemetry_event)
     yield
 
 
@@ -178,6 +180,11 @@ def get_hardware_status() -> dict[str, Any]:
     return serial_manager.get_status().model_dump(mode="json")
 
 
+@app.get("/api/hardware/live")
+def get_live_hardware_state() -> dict[str, Any]:
+    return live_hardware_engine.get_state().model_dump(mode="json")
+
+
 @app.post("/api/hardware/scan")
 def scan_hardware_ports() -> dict[str, Any]:
     return serial_manager.refresh_status(probe_dfu=True).model_dump(mode="json")
@@ -257,10 +264,16 @@ async def trigger_emergency_stop() -> dict[str, Any]:
     hw_status = serial_manager.get_status()
     hw_stop_resp = None
     if hw_status.connected:
-        hw_stop_resp = serial_manager.send_command({"cmd": "stop"})
+        hw_stop_resp = live_hardware_engine.execute_command({"command": "STOP"})
+    live_hardware_engine.state.emergency_stop_active = True
+    live_hardware_engine.state.running = False
+    live_hardware_engine.state.stage = "STOPPED"
+    live_hardware_engine.state.motor_status = "STOPPED"
+    live_hardware_engine.state.motor_signals = {ax: "STOPPED" for ax in ("A", "B", "L", "T")}
     return {
         "ok": True,
         "simulator": snap.model_dump(mode="json"),
+        "live_hardware_state": live_hardware_engine.get_state().model_dump(mode="json"),
         "hardware_stop_sent": hw_status.connected,
         "hardware_response": hw_stop_resp,
         "hardware_message": (
@@ -274,6 +287,12 @@ async def trigger_emergency_stop() -> dict[str, Any]:
 @app.post("/api/stop/clear")
 async def clear_emergency_stop() -> dict[str, Any]:
     snap = await simulator.clear_emergency_stop()
+    live_hardware_engine.state.emergency_stop_active = False
+    if live_hardware_engine.state.stage == "STOPPED":
+        live_hardware_engine.state.stage = "IDLE"
+        live_hardware_engine.state.motor_status = (
+            "READY" if serial_manager.get_status().connected else "DISCONNECTED"
+        )
     return snap.model_dump(mode="json")
 
 
@@ -390,19 +409,29 @@ def api_run_repeatability(req: RepeatabilityRequest) -> dict[str, Any]:
 @app.post("/api/gcode/process")
 def api_process_gcode(req: GcodeProcessRequest) -> dict[str, Any]:
     snap = simulator.get_snapshot()
+    live_state = live_hardware_engine.get_state()
+    if active_operating_mode == "LIVE_HARDWARE":
+        active_meas = live_state.measurement
+        active_ver = live_state.verification
+        estop_active = live_state.emergency_stop_active
+    else:
+        active_meas = snap.measurement
+        active_ver = snap.verification
+        estop_active = snap.emergency_stop_active
+
     if req.use_latest_measurement:
-        if snap.measurement is not None:
-            origin_x = snap.measurement.origin_x_mm
-            origin_y = snap.measurement.origin_y_mm
-            skew_deg = snap.measurement.skew_deg
-            export_allowed = bool(snap.verification and snap.verification.export_allowed and not snap.emergency_stop_active)
+        if active_meas is not None:
+            origin_x = active_meas.origin_x_mm
+            origin_y = active_meas.origin_y_mm
+            skew_deg = active_meas.skew_deg
+            export_allowed = bool(active_ver and active_ver.export_allowed and not estop_active)
             block_reason = (
                 None
                 if export_allowed
                 else (
                     "Emergency STOP active."
-                    if snap.emergency_stop_active
-                    else (snap.verification.summary if snap.verification else "Verification incomplete.")
+                    if estop_active
+                    else (active_ver.summary if active_ver else "Verification incomplete.")
                 )
             )
         elif req.origin_x_mm is not None and req.origin_y_mm is not None and req.skew_deg is not None:
@@ -410,7 +439,7 @@ def api_process_gcode(req: GcodeProcessRequest) -> dict[str, Any]:
             origin_x = req.origin_x_mm
             origin_y = req.origin_y_mm
             skew_deg = req.skew_deg
-            export_allowed = bool(req.verified_export_allowed and not snap.emergency_stop_active)
+            export_allowed = bool(req.verified_export_allowed and not estop_active)
             block_reason = (
                 None
                 if export_allowed
@@ -419,7 +448,7 @@ def api_process_gcode(req: GcodeProcessRequest) -> dict[str, Any]:
         else:
             raise HTTPException(
                 status_code=400,
-                detail="No active measurement available. Run a simulated measurement first or provide manual coordinates.",
+                detail="No active measurement available. Run a measurement first or provide manual coordinates.",
             )
     else:
         if req.origin_x_mm is None or req.origin_y_mm is None or req.skew_deg is None:
@@ -430,8 +459,8 @@ def api_process_gcode(req: GcodeProcessRequest) -> dict[str, Any]:
         origin_x = req.origin_x_mm
         origin_y = req.origin_y_mm
         skew_deg = req.skew_deg
-        export_allowed = not snap.emergency_stop_active
-        block_reason = "Emergency STOP active." if snap.emergency_stop_active else None
+        export_allowed = not estop_active
+        block_reason = "Emergency STOP active." if estop_active else None
 
     result = process_gcode(
         req.gcode,

@@ -180,6 +180,7 @@ class SerialManager:
         self._telemetry_log: deque[TelemetryEntry] = deque(maxlen=100)
         self._last_telemetry: dict[str, Any] | None = None
         self._ws_callback: Callable[[dict[str, Any]], Awaitable[None]] | None = None
+        self._telemetry_callback: Callable[[dict[str, Any]], None] | None = None
         self._loop: Any = None
 
         self._last_status: HardwareConnectionStatus = self.refresh_status(probe_dfu=False)
@@ -187,6 +188,10 @@ class SerialManager:
     def set_broadcaster(self, cb: Callable[[dict[str, Any]], Awaitable[None]], loop: Any = None) -> None:
         self._ws_callback = cb
         self._loop = loop
+
+    def set_telemetry_callback(self, cb: Callable[[dict[str, Any]], None] | None) -> None:
+        """Register synchronous listener invoked whenever STM32C5 JSON telemetry arrives."""
+        self._telemetry_callback = cb
 
     def set_simulation_lock(self, active: bool) -> HardwareConnectionStatus:
         """When SIMULATION mode is active, never open physical serial ports."""
@@ -212,6 +217,11 @@ class SerialManager:
                     if key in parsed:
                         info[key] = parsed[key]
                 self._firmware_info = info
+            if self._telemetry_callback is not None:
+                try:
+                    self._telemetry_callback(parsed)
+                except Exception:
+                    pass
             if self._ws_callback is not None and self._loop is not None:
                 try:
                     import asyncio

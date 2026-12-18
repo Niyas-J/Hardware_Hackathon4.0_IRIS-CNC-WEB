@@ -1,10 +1,11 @@
 import React, { useState } from "react";
 import { Maximize2 } from "lucide-react";
-import type { CalibrationConfig, MachineSnapshot } from "../types/sheetiq";
+import type { CalibrationConfig, LiveHardwareState, MachineSnapshot } from "../types/sheetiq";
 
 interface MachineVisualizerProps {
   snapshot: MachineSnapshot;
   calibration: CalibrationConfig | null;
+  liveState?: LiveHardwareState | null;
 }
 
 const BED_W = 260;
@@ -13,6 +14,7 @@ const BED_H = 220;
 export const MachineVisualizer: React.FC<MachineVisualizerProps> = ({
   snapshot,
   calibration,
+  liveState,
 }) => {
   const [exaggerate, setExaggerate] = useState(true);
 
@@ -22,12 +24,13 @@ export const MachineVisualizer: React.FC<MachineVisualizerProps> = ({
 
   const meas = snapshot.measurement;
   const sc = snapshot.active_scenario;
+  const hasSheetGeometry = snapshot.is_simulated || meas !== null;
 
   const originX = meas ? meas.origin_x_mm : sc.origin_x_mm;
   const originY = meas ? meas.origin_y_mm : sc.origin_y_mm;
-  const rawSkew = meas ? meas.skew_deg : sc.skew_deg;
+  const rawSkew = meas ? meas.skew_deg : snapshot.is_simulated ? sc.skew_deg : 0;
   const displaySkew = exaggerate ? rawSkew * 5 : rawSkew;
-  const thickness = meas ? meas.thickness_mm : sc.thickness_mm;
+  const thickness = meas ? meas.thickness_mm : snapshot.is_simulated ? sc.thickness_mm : null;
 
   const sheetW = sc.sheet_width_mm || 200;
   const sheetH = sc.sheet_height_mm || 150;
@@ -51,21 +54,24 @@ export const MachineVisualizer: React.FC<MachineVisualizerProps> = ({
   const p3 = rotCorner(0, sheetH);
   const polyPoints = [p0, p1, p2, p3].map((p) => `${p[0].toFixed(2)},${p[1].toFixed(2)}`).join(" ");
 
-  const probeAY = snapshot.running
-    ? snapshot.probes.A_y_mm
-    : meas
-    ? meas.yA_stats.median
-    : 0;
-  const probeBY = snapshot.running
-    ? snapshot.probes.B_y_mm
-    : meas
-    ? meas.yB_stats.median
-    : 0;
-  const probeLX = snapshot.running
-    ? snapshot.probes.L_x_mm
-    : meas
-    ? meas.xL_stats.median
-    : 0;
+  const probeAY =
+    !snapshot.is_simulated || snapshot.running
+      ? snapshot.probes.A_y_mm
+      : meas
+      ? meas.yA_stats.median
+      : 0;
+  const probeBY =
+    !snapshot.is_simulated || snapshot.running
+      ? snapshot.probes.B_y_mm
+      : meas
+      ? meas.yB_stats.median
+      : 0;
+  const probeLX =
+    !snapshot.is_simulated || snapshot.running
+      ? snapshot.probes.L_x_mm
+      : meas
+      ? meas.xL_stats.median
+      : 0;
 
   const activeAxis = snapshot.probes.active_axis;
   const sheetPassed = snapshot.verification?.passed;
@@ -85,9 +91,18 @@ export const MachineVisualizer: React.FC<MachineVisualizerProps> = ({
         </span>
 
         <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-          {snapshot.is_simulated && (
+          {snapshot.is_simulated ? (
             <span className="badge badge-simulated" style={{ padding: "3px 9px" }}>
               SIMULATED
+            </span>
+          ) : (
+            <span
+              className={`badge ${
+                liveState?.connection_state === "CONNECTED" ? "badge-hw-on" : "badge-fail"
+              }`}
+              style={{ padding: "3px 9px" }}
+            >
+              LIVE HARDWARE
             </span>
           )}
           <label className="ios-switch">
@@ -144,31 +159,43 @@ export const MachineVisualizer: React.FC<MachineVisualizerProps> = ({
             (0,0) X → Right | Y ↑ Away from operator
           </text>
 
-          {/* Simulated Sheet */}
+          {/* Sheet Outline (Solid in Simulation or after Live Measurement; Dashed waiting zone before Live Measurement) */}
           <polygon
             points={polyPoints}
             fill={
-              snapshot.verification === null
+              !hasSheetGeometry
+                ? "rgba(148, 163, 184, 0.04)"
+                : snapshot.verification === null
                 ? "rgba(249, 115, 22, 0.12)"
                 : sheetPassed
                 ? "rgba(34, 197, 94, 0.13)"
                 : "rgba(239, 68, 68, 0.14)"
             }
-            stroke={sheetStroke}
+            stroke={!hasSheetGeometry ? "#475569" : sheetStroke}
+            strokeDasharray={!hasSheetGeometry ? "4,3" : undefined}
             strokeWidth="1.4"
           />
 
           {/* Workpiece Origin Marker */}
-          <circle cx={p0[0]} cy={p0[1]} r={3.2} fill="#fb923c" stroke="#0a0d12" strokeWidth="1" />
+          <circle
+            cx={p0[0]}
+            cy={p0[1]}
+            r={3.2}
+            fill={hasSheetGeometry ? "#fb923c" : "#64748b"}
+            stroke="#0a0d12"
+            strokeWidth="1"
+          />
           <text
             x={p0[0] + 5}
             y={p0[1] - 5}
-            fill="#fb923c"
+            fill={hasSheetGeometry ? "#fb923c" : "#94a3b8"}
             fontSize="6.5"
             fontWeight="bold"
             fontFamily="monospace"
           >
-            Origin ({originX.toFixed(1)}, {originY.toFixed(1)})
+            {hasSheetGeometry
+              ? `Origin (${originX.toFixed(1)}, ${originY.toFixed(1)})`
+              : "Awaiting physical sheet probe"}
           </text>
 
           {/* Probe A (bottom left, fixed XA, moves in +Y) */}
@@ -241,25 +268,74 @@ export const MachineVisualizer: React.FC<MachineVisualizerProps> = ({
             />
             <circle r={2} fill="#f59e0b" />
             <text x={10} y={2} fill="#fcd34d" fontSize="6.5" fontFamily="monospace">
-              Probe T ({thickness.toFixed(2)} mm)
+              Probe T ({thickness !== null ? `${thickness.toFixed(2)} mm` : "-- mm"})
             </text>
           </g>
 
           {/* Watermark */}
-          {snapshot.is_simulated && (
-            <text
-              x={BED_W - 5}
-              y={12}
-              textAnchor="end"
-              fill="rgba(251, 146, 60, 0.5)"
-              fontSize="8"
-              fontWeight="bold"
-              fontFamily="monospace"
-            >
-              SIMULATED VIEW {exaggerate ? "(5x SKEW)" : "(1x TRUE)"}
-            </text>
-          )}
+          <text
+            x={BED_W - 5}
+            y={12}
+            textAnchor="end"
+            fill={snapshot.is_simulated ? "rgba(251, 146, 60, 0.5)" : "rgba(48, 209, 88, 0.6)"}
+            fontSize="8"
+            fontWeight="bold"
+            fontFamily="monospace"
+          >
+            {snapshot.is_simulated ? "SIMULATED VIEW" : "LIVE HARDWARE"}{" "}
+            {exaggerate ? "(5x SKEW)" : "(1x TRUE)"}
+          </text>
         </svg>
+
+        {!snapshot.is_simulated && liveState && (
+          <div
+            className="mono"
+            style={{
+              marginTop: 8,
+              paddingTop: 8,
+              borderTop: "1px solid var(--border-hairline)",
+              display: "flex",
+              flexWrap: "wrap",
+              gap: 10,
+              justifyContent: "space-between",
+              fontSize: 11,
+              color: "var(--text-secondary)",
+            }}
+          >
+            <span>
+              SWITCHES • HOME:{" "}
+              <strong
+                style={{
+                  color:
+                    liveState.switches.HOME === "PRESSED"
+                      ? "#ff6961"
+                      : liveState.switches.HOME === "RELEASED"
+                      ? "#4ade80"
+                      : "#94a3b8",
+                }}
+              >
+                {liveState.switches.HOME ?? "UNKNOWN"}
+              </strong>{" "}
+              | PROBE:{" "}
+              <strong
+                style={{
+                  color:
+                    liveState.switches.PROBE === "PRESSED"
+                      ? "#ff6961"
+                      : liveState.switches.PROBE === "RELEASED"
+                      ? "#4ade80"
+                      : "#94a3b8",
+                }}
+              >
+                {liveState.switches.PROBE ?? "UNKNOWN"}
+              </strong>
+            </span>
+            <span>
+              SIGNALS • A:{liveState.motor_signals.A} B:{liveState.motor_signals.B} L:
+              {liveState.motor_signals.L} T:{liveState.motor_signals.T}
+            </span>
+          </div>
+        )}
       </div>
     </div>
   );

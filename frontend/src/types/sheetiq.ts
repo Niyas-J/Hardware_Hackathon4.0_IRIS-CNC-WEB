@@ -135,6 +135,41 @@ export interface HardwareStatus {
   last_checked_at: string;
 }
 
+export interface LiveHardwareState {
+  data_source: "LIVE_HARDWARE";
+  connection_state: "CONNECTED" | "DISCONNECTED";
+  verified_pong: boolean;
+  device: string | null;
+  board: string | null;
+  firmware_version: string | null;
+  stage: MeasurementStage;
+  stage_index: number;
+  total_stages: number;
+  progress_percent: number;
+  running: boolean;
+  emergency_stop_active: boolean;
+  status_message: string;
+  homing_status: string;
+  motor_status: string;
+  active_axis: string | null;
+  motors: { A: number; B: number; L: number; T: number };
+  motor_signals: { A: string; B: string; L: string; T: string };
+  probes: ProbePositions;
+  switches: Record<string, string>;
+  triggered_axis: string | null;
+  origin_x_mm: number | null;
+  origin_y_mm: number | null;
+  skew_deg: number | null;
+  thickness_mm: number | null;
+  measurement: SheetMeasurementResult | null;
+  verification: VerificationResult | null;
+  active_preset_id: number | null;
+  active_preset_name: string;
+  last_run_id: number | null;
+  last_error: string | null;
+  timestamp: string;
+}
+
 export interface JobPreset {
   id: number;
   name: string;

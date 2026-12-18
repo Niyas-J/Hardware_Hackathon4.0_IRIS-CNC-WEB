@@ -21,6 +21,7 @@ import type {
   CalibrationConfig,
   HardwareStatus,
   JobPreset,
+  LiveHardwareState,
   MachineSnapshot,
   SimulatedSheetParams,
 } from "./types/sheetiq";
@@ -76,6 +77,7 @@ export function App() {
   const [tab, setTab] = useState<TabId>("dashboard");
   const [activeMode, setActiveMode] = useState<"SIMULATION" | "LIVE_HARDWARE">("SIMULATION");
   const [snapshot, setSnapshot] = useState<MachineSnapshot>(INITIAL_SNAPSHOT);
+  const [liveState, setLiveState] = useState<LiveHardwareState | null>(null);
   const [hardware, setHardware] = useState<HardwareStatus | null>(null);
   const [presets, setPresets] = useState<JobPreset[]>([]);
   const [scenarios, setScenarios] = useState<SimulatedSheetParams[]>([]);
@@ -93,6 +95,7 @@ export function App() {
         api.getCalibration(),
       ]);
       if (stateRes.active_mode) setActiveMode(stateRes.active_mode);
+      if (stateRes.live_hardware_state) setLiveState(stateRes.live_hardware_state);
       setSnapshot(stateRes.simulator);
       setHardware(stateRes.hardware);
       setPresets(presetList);
@@ -134,7 +137,12 @@ export function App() {
             setSnapshot(msg.payload);
             setBackendError(null);
           } else if (msg.type === "hardware_telemetry") {
-            void api.getHardwareStatus().then(setHardware).catch(() => {});
+            void Promise.all([api.getHardwareStatus(), api.getLiveHardwareState()])
+              .then(([hw, ls]) => {
+                setHardware(hw);
+                setLiveState(ls);
+              })
+              .catch(() => {});
           }
         } catch {
           // ignore malformed frames
@@ -152,7 +160,12 @@ export function App() {
     const hwTimer = isLocal
       ? window.setInterval(async () => {
           try {
-            setHardware(await api.getHardwareStatus());
+            const [hw, ls] = await Promise.all([
+              api.getHardwareStatus(),
+              api.getLiveHardwareState(),
+            ]);
+            setHardware(hw);
+            setLiveState(ls);
           } catch {
             // ignore transient poll failure
           }
@@ -167,16 +180,47 @@ export function App() {
     };
   }, []);
 
+  // Auto-poll STM32C5 STATUS in LIVE_HARDWARE mode when connected so switches, motors, and measurements update live
+  useEffect(() => {
+    const isLocal =
+      window.location.hostname === "127.0.0.1" ||
+      window.location.hostname === "localhost";
+    if (!isLocal || activeMode !== "LIVE_HARDWARE" || !hardware?.connected) {
+      return;
+    }
+    let inFlight = false;
+    const pollTimer = window.setInterval(async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        await api.sendHardwareCommand({ command: "STATUS" });
+        const [hw, ls] = await Promise.all([
+          api.getHardwareStatus(),
+          api.getLiveHardwareState(),
+        ]);
+        setHardware(hw);
+        setLiveState(ls);
+      } catch {
+        // ignore transient timeout; serial manager tracks disconnection
+      } finally {
+        inFlight = false;
+      }
+    }, 1200);
+    return () => window.clearInterval(pollTimer);
+  }, [activeMode, hardware?.connected]);
+
   const handleStop = async () => {
     stopAnimRef.current = true;
     const res = await api.emergencyStop();
     setSnapshot(res.simulator);
+    setLiveState(await api.getLiveHardwareState().catch(() => null));
   };
 
   const handleClearStop = async () => {
     stopAnimRef.current = false;
     const res = await api.clearEmergencyStop();
     setSnapshot(res);
+    setLiveState(await api.getLiveHardwareState().catch(() => null));
   };
 
   const handleRunSimulator = async (opts: {
@@ -267,25 +311,33 @@ export function App() {
     setActiveMode(res.active_mode);
     setSnapshot(res.simulator);
     setHardware(res.hardware);
+    if (res.live_hardware_state) setLiveState(res.live_hardware_state);
   };
 
   const handleScanHardware = async () => {
-    setHardware(await api.scanHardware());
+    const [hw, ls] = await Promise.all([api.scanHardware(), api.getLiveHardwareState()]);
+    setHardware(hw);
+    setLiveState(ls);
   };
 
   const handleConnectHardware = async (port?: string) => {
     const hw = await api.connectHardware(port);
     setActiveMode("LIVE_HARDWARE");
     setHardware(hw);
+    setLiveState(await api.getLiveHardwareState());
   };
 
   const handleDisconnectHardware = async () => {
-    setHardware(await api.disconnectHardware());
+    const hw = await api.disconnectHardware();
+    setHardware(hw);
+    setLiveState(await api.getLiveHardwareState());
   };
 
   const handleSendHardwareCommand = async (payload: Record<string, unknown>) => {
     const resp = await api.sendHardwareCommand(payload);
-    setHardware(await api.getHardwareStatus());
+    const [hw, ls] = await Promise.all([api.getHardwareStatus(), api.getLiveHardwareState()]);
+    setHardware(hw);
+    setLiveState(ls);
     return resp;
   };
 
@@ -350,6 +402,7 @@ export function App() {
           <DashboardPage
             activeMode={activeMode}
             snapshot={snapshot}
+            liveState={liveState}
             hardware={hardware}
             presets={presets}
             scenarios={scenarios}
@@ -371,7 +424,23 @@ export function App() {
           />
         )}
 
-        {tab === "gcode" && <GcodePage snapshot={snapshot} />}
+        {tab === "gcode" && (
+          <GcodePage
+            snapshot={
+              activeMode === "LIVE_HARDWARE" && liveState
+                ? {
+                    ...snapshot,
+                    mode: "HARDWARE",
+                    data_source: "LIVE_HARDWARE",
+                    is_simulated: false,
+                    measurement: liveState.measurement,
+                    verification: liveState.verification,
+                    emergency_stop_active: liveState.emergency_stop_active,
+                  }
+                : snapshot
+            }
+          />
+        )}
 
         {tab === "calibration" && (
           <CalibrationPage

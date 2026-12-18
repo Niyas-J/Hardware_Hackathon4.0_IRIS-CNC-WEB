@@ -4,6 +4,7 @@ import type {
   HardwareStatus,
   HistoryRun,
   JobPreset,
+  LiveHardwareState,
   MachineSnapshot,
   RepeatabilityResponse,
   SimulatedSheetParams,
@@ -31,6 +32,7 @@ export const api = {
   getState: () =>
     apiFetch<{
       active_mode?: "SIMULATION" | "LIVE_HARDWARE";
+      live_hardware_state?: LiveHardwareState;
       simulator: MachineSnapshot;
       hardware: HardwareStatus;
     }>("/api/state"),
@@ -38,6 +40,7 @@ export const api = {
     apiFetch<{
       active_mode: "SIMULATION" | "LIVE_HARDWARE";
       data_source: string;
+      live_hardware_state?: LiveHardwareState;
       simulator: MachineSnapshot;
       hardware: HardwareStatus;
     }>("/api/mode", {
@@ -45,6 +48,7 @@ export const api = {
       body: JSON.stringify(port ? { mode, port } : { mode }),
     }),
   getHardwareStatus: () => apiFetch<HardwareStatus>("/api/hardware/status"),
+  getLiveHardwareState: () => apiFetch<LiveHardwareState>("/api/hardware/live"),
   scanHardware: () => apiFetch<HardwareStatus>("/api/hardware/scan", { method: "POST" }),
   connectHardware: (port?: string) =>
     apiFetch<HardwareStatus>("/api/hardware/connect", {

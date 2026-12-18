@@ -45,6 +45,10 @@ def test_health_and_honest_hardware_status():
         assert "dfu_detected" in scan
         assert "stlink_detected" in scan
 
+        fw = client.get("/api/firmware/status").json()
+        assert fw["flash_address"] == "0x08000000"
+        assert fw["bin_exists"] is True
+
 
 def test_presets_repeatability_history_and_csv_export():
     with TestClient(app) as client:
@@ -103,3 +107,36 @@ def test_simulator_run_and_gcode_export_gate():
             },
         )
         assert gcode_res.status_code == 403
+
+
+def test_live_browser_measurement_evaluate():
+    with TestClient(app) as client:
+        presets = client.get("/api/presets").json()
+        assert len(presets) >= 1
+        preset_id = presets[0]["id"]
+
+        res = client.post(
+            "/api/measurements/evaluate",
+            json={
+                "preset_id": preset_id,
+                "device": "IRIS-IQ-STUDIO",
+                "board": "GLYPH-RP2040",
+                "firmware_version": "2.0.0-rp2040-hal",
+                "status": "IDLE",
+                "origin_x_mm": 12.5,
+                "origin_y_mm": 15.0,
+                "skew_deg": 0.4,
+                "thickness_mm": 3.0,
+            },
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["ok"] is True
+        assert body["data_source"] == "LIVE_HARDWARE"
+        assert body["measurement"] is not None
+        assert body["measurement"]["origin_x_mm"] == 12.5
+        assert body["measurement"]["thickness_mm"] == 3.0
+        assert body["verification"] is not None
+        assert body["live_hardware_state"]["data_source"] == "LIVE_HARDWARE"
+        assert body["live_hardware_state"]["board"] == "GLYPH-RP2040"
+

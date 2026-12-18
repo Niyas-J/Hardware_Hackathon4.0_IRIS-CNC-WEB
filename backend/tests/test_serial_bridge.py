@@ -166,3 +166,150 @@ def test_live_hardware_engine_switches_signals_and_measurements():
     disc = engine.get_state()
     assert disc.connection_state == "DISCONNECTED"
     assert disc.verified_pong is False
+
+
+def test_info_and_auto_flash_dfu_to_cdc_connect(monkeypatch):
+    from app import firmware_manager, serial_manager
+
+    flashed_calls: list[dict[str, object]] = []
+    ports_state: list[serial_manager.SerialPortInfo] = []
+
+    class _LoopbackWithInfo(_LoopbackSerial):
+        def write(self, data: bytes) -> int:
+            line = data.decode("utf-8").strip()
+            req = json.loads(line)
+            cmd = str(req.get("command") or req.get("cmd") or "").upper()
+            if cmd == "INFO":
+                resp = {
+                    "ok": True,
+                    "device": "IRIS-IQ-STUDIO",
+                    "board": "GLYPH-STM32C5",
+                    "mcu": "STM32C542KCTx",
+                    "firmware_version": "0.3.0-cdc",
+                    "status": "READY",
+                }
+                self._rx_queue.put((json.dumps(resp) + "\n").encode("utf-8"))
+                return len(data)
+            return super().write(data)
+
+    monkeypatch.setattr(
+        serial_manager,
+        "_probe_dfu_and_stlink",
+        lambda: (True, True, False, "39D934A03135"),
+    )
+
+    def _fake_flash_dfu(log_cb=None, auto_build_if_missing=True):
+        flashed_calls.append({"auto_build": auto_build_if_missing})
+        if log_cb:
+            log_cb("Fake DFU flash OK at 0x08000000")
+        ports_state.append(
+            serial_manager.SerialPortInfo(
+                device="COM42",
+                description="GLYPH-STM32C5 CDC-ACM",
+                hwid="USB VID:PID=0483:5740",
+                vid=0x0483,
+                pid=0x5740,
+                manufacturer="IRIS-IQ-STUDIO",
+                is_stm_device=True,
+            )
+        )
+        return firmware_manager.FirmwareActionResult(
+            ok=True,
+            action="FLASH_DFU",
+            message="Flashed IRIS-Q.bin (52864 bytes) at 0x08000000.",
+            bin_size_bytes=52864,
+        )
+
+    monkeypatch.setattr(serial_manager, "flash_dfu_firmware", _fake_flash_dfu)
+
+    sm = SerialManager(serial_factory=lambda **kw: _LoopbackWithInfo(**kw))
+    monkeypatch.setattr(sm, "scan_ports", lambda: list(ports_state))
+
+    status = sm.connect(auto_flash_dfu=True)
+    assert len(flashed_calls) == 1
+    assert status.connected is True
+    assert status.port == "COM42"
+
+    info = sm.send_command({"command": "INFO"})
+    assert info["ok"] is True
+    assert info["mcu"] == "STM32C542KCTx"
+    sm.disconnect()
+
+
+def test_rp2040_uf2_auto_flash_to_cdc_connect_and_clear_stop(monkeypatch):
+    from app import firmware_manager, serial_manager
+
+    uf2_calls: list[dict[str, object]] = []
+    ports_state: list[serial_manager.SerialPortInfo] = []
+
+    class _LoopbackRp2040(_LoopbackSerial):
+        def write(self, data: bytes) -> int:
+            line = data.decode("utf-8").strip()
+            req = json.loads(line)
+            cmd = str(req.get("command") or req.get("cmd") or "").upper()
+            if cmd == "PING":
+                resp = {
+                    "ok": True,
+                    "device": "IRIS-IQ-STUDIO",
+                    "board": "GLYPH-RP2040",
+                    "mcu": "RP2040",
+                    "firmware_version": "0.4.0-rp2040",
+                    "response": "PONG",
+                    "status": "READY",
+                }
+            elif cmd == "CLEAR_STOP":
+                resp = {"ok": True, "board": "GLYPH-RP2040", "status": "READY"}
+            else:
+                return super().write(data)
+            self._rx_queue.put((json.dumps(resp) + "\n").encode("utf-8"))
+            return len(data)
+
+    monkeypatch.setattr(
+        serial_manager,
+        "detect_rp2040_uf2_drives",
+        lambda: [firmware_manager.Rp2040Uf2Drive(drive="E:", label="RPI-RP2")],
+    )
+
+    def _fake_flash_uf2(drive_letter=None, log_cb=None, auto_build_if_missing=True):
+        uf2_calls.append({"drive": drive_letter, "auto_build": auto_build_if_missing})
+        ports_state.append(
+            serial_manager.SerialPortInfo(
+                device="COM55",
+                description="Raspberry Pi Pico USB Serial",
+                hwid="USB VID:PID=2E8A:000A",
+                vid=0x2E8A,
+                pid=0x000A,
+                manufacturer="IRIS-IQ-STUDIO",
+                is_stm_device=False,
+                is_rp2040_device=True,
+                board_family="RP2040",
+            )
+        )
+        return firmware_manager.FirmwareActionResult(
+            ok=True,
+            action="FLASH_UF2",
+            target="rp2040",
+            message="Flashed iris_iq_rp2040.ino.uf2 to E:",
+            flash_address="UF2",
+        )
+
+    monkeypatch.setattr(serial_manager, "flash_rp2040_uf2", _fake_flash_uf2)
+    monkeypatch.setattr(
+        serial_manager,
+        "_probe_dfu_and_stlink",
+        lambda: (True, False, False, None),
+    )
+
+    sm = SerialManager(serial_factory=lambda **kw: _LoopbackRp2040(**kw))
+    monkeypatch.setattr(sm, "scan_ports", lambda: list(ports_state))
+
+    status = sm.connect(auto_flash_dfu=True)
+    assert len(uf2_calls) == 1
+    assert status.connected is True
+    assert status.port == "COM55"
+    assert status.detected_controller == "GLYPH-RP2040"
+
+    cleared = sm.send_command({"command": "CLEAR_STOP"})
+    assert cleared["ok"] is True
+    assert cleared["status"] == "READY"
+    sm.disconnect()

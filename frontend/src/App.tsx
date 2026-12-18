@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { api } from "./api/client";
 import { HardwareModal } from "./components/HardwareModal";
+import { isWebSerialSupported, webSerialBridge } from "./utils/webSerial";
 import { TopBar } from "./components/TopBar";
 import { DashboardPage } from "./pages/DashboardPage";
 import { JobPresetsPage } from "./pages/JobPresetsPage";
@@ -19,6 +20,7 @@ import { RepeatabilityPage } from "./pages/RepeatabilityPage";
 import { HistoryPage } from "./pages/HistoryPage";
 import type {
   CalibrationConfig,
+  FirmwareActionResult,
   HardwareStatus,
   JobPreset,
   LiveHardwareState,
@@ -113,6 +115,13 @@ export function App() {
     void loadInitial();
   }, [loadInitial]);
 
+  useEffect(() => {
+    webSerialBridge.setListener((hw, ls) => {
+      setHardware(hw);
+      setLiveState(ls);
+    });
+  }, []);
+
   // Live WebSocket telemetry with reconnect (local backend; gracefully skipped on serverless hosts)
   useEffect(() => {
     let ws: WebSocket | null = null;
@@ -180,12 +189,13 @@ export function App() {
     };
   }, []);
 
-  // Auto-poll STM32C5 STATUS in LIVE_HARDWARE mode when connected so switches, motors, and measurements update live
+  // Auto-poll STM32C5 / GLYPH-RP2040 STATUS in LIVE_HARDWARE mode when connected (Local USB bridge OR Browser Web Serial on Vercel)
   useEffect(() => {
     const isLocal =
       window.location.hostname === "127.0.0.1" ||
       window.location.hostname === "localhost";
-    if (!isLocal || activeMode !== "LIVE_HARDWARE" || !hardware?.connected) {
+    const useWebSerial = webSerialBridge.isConnected();
+    if ((!isLocal && !useWebSerial) || activeMode !== "LIVE_HARDWARE" || !hardware?.connected) {
       return;
     }
     let inFlight = false;
@@ -193,13 +203,17 @@ export function App() {
       if (inFlight) return;
       inFlight = true;
       try {
-        await api.sendHardwareCommand({ command: "STATUS" });
-        const [hw, ls] = await Promise.all([
-          api.getHardwareStatus(),
-          api.getLiveHardwareState(),
-        ]);
-        setHardware(hw);
-        setLiveState(ls);
+        if (webSerialBridge.isConnected()) {
+          await webSerialBridge.sendCommand({ command: "STATUS" });
+        } else {
+          await api.sendHardwareCommand({ command: "STATUS" });
+          const [hw, ls] = await Promise.all([
+            api.getHardwareStatus(),
+            api.getLiveHardwareState(),
+          ]);
+          setHardware(hw);
+          setLiveState(ls);
+        }
       } catch {
         // ignore transient timeout; serial manager tracks disconnection
       } finally {
@@ -211,16 +225,40 @@ export function App() {
 
   const handleStop = async () => {
     stopAnimRef.current = true;
+    if (webSerialBridge.isConnected()) {
+      try {
+        await webSerialBridge.sendCommand({ command: "STOP" });
+      } catch {
+        // continue to backend stop
+      }
+    }
     const res = await api.emergencyStop();
     setSnapshot(res.simulator);
-    setLiveState(await api.getLiveHardwareState().catch(() => null));
+    if (webSerialBridge.isConnected()) {
+      setHardware(webSerialBridge.getHardwareStatus(hardware));
+      setLiveState(webSerialBridge.getLiveState());
+    } else {
+      setLiveState(await api.getLiveHardwareState().catch(() => null));
+    }
   };
 
   const handleClearStop = async () => {
     stopAnimRef.current = false;
+    if (webSerialBridge.isConnected()) {
+      try {
+        await webSerialBridge.sendCommand({ command: "CLEAR_STOP" });
+      } catch {
+        // continue
+      }
+    }
     const res = await api.clearEmergencyStop();
     setSnapshot(res);
-    setLiveState(await api.getLiveHardwareState().catch(() => null));
+    if (webSerialBridge.isConnected()) {
+      setHardware(webSerialBridge.getHardwareStatus(hardware));
+      setLiveState(webSerialBridge.getLiveState());
+    } else {
+      setLiveState(await api.getLiveHardwareState().catch(() => null));
+    }
   };
 
   const handleRunSimulator = async (opts: {
@@ -307,20 +345,53 @@ export function App() {
   ];
 
   const handleSetMode = async (mode: "SIMULATION" | "LIVE_HARDWARE", port?: string) => {
+    if (mode === "SIMULATION" && webSerialBridge.isConnected()) {
+      try {
+        await webSerialBridge.sendCommand({ command: "STOP" });
+      } catch {
+        // ignore
+      }
+      await webSerialBridge.disconnect();
+    }
     const res = await api.setMode(mode, port);
     setActiveMode(res.active_mode);
     setSnapshot(res.simulator);
-    setHardware(res.hardware);
-    if (res.live_hardware_state) setLiveState(res.live_hardware_state);
+    if (webSerialBridge.isConnected() && mode === "LIVE_HARDWARE") {
+      setHardware(webSerialBridge.getHardwareStatus(res.hardware));
+      setLiveState(webSerialBridge.getLiveState());
+    } else {
+      setHardware(res.hardware);
+      if (res.live_hardware_state) setLiveState(res.live_hardware_state);
+    }
   };
 
   const handleScanHardware = async () => {
+    if (webSerialBridge.isConnected()) {
+      setHardware(webSerialBridge.getHardwareStatus(hardware));
+      setLiveState(webSerialBridge.getLiveState());
+      return;
+    }
     const [hw, ls] = await Promise.all([api.scanHardware(), api.getLiveHardwareState()]);
     setHardware(hw);
     setLiveState(ls);
   };
 
+  const handleWebSerialConnect = async (showAllPorts = false) => {
+    if (!isWebSerialSupported()) {
+      throw new Error("Web Serial is unavailable in this browser. Open IRIS-IQ-STUDIO in Chrome or Edge.");
+    }
+    await api.setMode("LIVE_HARDWARE").catch(() => {});
+    setActiveMode("LIVE_HARDWARE");
+    const hw = await webSerialBridge.connect(showAllPorts);
+    setHardware(hw);
+    setLiveState(webSerialBridge.getLiveState());
+  };
+
   const handleConnectHardware = async (port?: string) => {
+    if (hardware?.is_cloud_hosted && !port) {
+      await handleWebSerialConnect(false);
+      return;
+    }
     const hw = await api.connectHardware(port);
     setActiveMode("LIVE_HARDWARE");
     setHardware(hw);
@@ -328,12 +399,54 @@ export function App() {
   };
 
   const handleDisconnectHardware = async () => {
+    if (webSerialBridge.isConnected()) {
+      const hw = await webSerialBridge.disconnect();
+      setHardware(hw);
+      setLiveState(webSerialBridge.getLiveState());
+      return;
+    }
     const hw = await api.disconnectHardware();
     setHardware(hw);
     setLiveState(await api.getLiveHardwareState());
   };
 
+  const handleWebSerialRp2040Reset = async (): Promise<string> => {
+    return webSerialBridge.triggerRp20401200BaudReset();
+  };
+
+  const handleWebSerialFlashUf2 = async (): Promise<string> => {
+    return webSerialBridge.flashRp2040Uf2InBrowser();
+  };
+
+  const handleBuildFirmware = async (
+    target: "stm32c5" | "rp2040" = "stm32c5"
+  ): Promise<FirmwareActionResult> => {
+    const res = await api.buildFirmware(target, "Debug");
+    setHardware(await api.getHardwareStatus());
+    return res;
+  };
+
+  const handleFlashDfuAndConnect = async (
+    autoBuild = false,
+    target: "auto" | "stm32c5" | "rp2040" = "auto"
+  ): Promise<FirmwareActionResult> => {
+    const res = await api.flashDfuAndConnect(autoBuild, target);
+    setActiveMode("LIVE_HARDWARE");
+    setHardware(res.hardware);
+    setLiveState(res.live_hardware_state);
+    return res.flash_result;
+  };
+
   const handleSendHardwareCommand = async (payload: Record<string, unknown>) => {
+    if (webSerialBridge.isConnected()) {
+      if (typeof payload.preset_id === "number") {
+        webSerialBridge.setPresetId(payload.preset_id);
+      }
+      const resp = await webSerialBridge.sendCommand(payload);
+      setHardware(webSerialBridge.getHardwareStatus(hardware));
+      setLiveState(webSerialBridge.getLiveState());
+      return resp;
+    }
     const resp = await api.sendHardwareCommand(payload);
     const [hw, ls] = await Promise.all([api.getHardwareStatus(), api.getLiveHardwareState()]);
     setHardware(hw);
@@ -358,7 +471,12 @@ export function App() {
           onClose={() => setShowHwModal(false)}
           onScan={handleScanHardware}
           onConnect={handleConnectHardware}
+          onConnectWebSerial={handleWebSerialConnect}
+          onWebSerialRp2040Reset={handleWebSerialRp2040Reset}
+          onWebSerialFlashUf2={handleWebSerialFlashUf2}
           onDisconnect={handleDisconnectHardware}
+          onBuildFirmware={handleBuildFirmware}
+          onFlashDfuAndConnect={handleFlashDfuAndConnect}
           onSendCommand={handleSendHardwareCommand}
         />
       )}
@@ -411,7 +529,11 @@ export function App() {
             onRunSimulator={handleRunSimulator}
             onScanHardware={handleScanHardware}
             onConnectHardware={handleConnectHardware}
+            onConnectWebSerial={handleWebSerialConnect}
+            onWebSerialRp2040Reset={handleWebSerialRp2040Reset}
+            onWebSerialFlashUf2={handleWebSerialFlashUf2}
             onDisconnectHardware={handleDisconnectHardware}
+            onFlashDfuAndConnect={handleFlashDfuAndConnect}
             onSendHardwareCommand={handleSendHardwareCommand}
           />
         )}

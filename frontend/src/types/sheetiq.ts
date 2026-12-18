@@ -106,6 +106,44 @@ export interface TelemetryEntry {
   parsed?: Record<string, unknown> | null;
 }
 
+export interface FirmwareArtifactsStatus {
+  is_cloud_hosted: boolean;
+  iris_q_dir: string;
+  iris_q_source_available: boolean;
+  bin_path: string | null;
+  bin_source: string | null;
+  bin_exists: boolean;
+  bin_size_bytes: number | null;
+  elf_exists: boolean;
+  elf_size_bytes: number | null;
+  flash_address: string;
+  programmer_cli_available: boolean;
+  programmer_cli_path: string | null;
+  cmake_available: boolean;
+  ninja_available: boolean;
+  arm_gcc_available: boolean;
+  // RP2040 / GLYPH-2040 artifacts & toolchain
+  rp2040_sketch_available?: boolean;
+  rp2040_uf2_path?: string | null;
+  rp2040_uf2_exists?: boolean;
+  rp2040_uf2_size_bytes?: number | null;
+  rp2040_fqbn?: string;
+  arduino_cli_available?: boolean;
+  arduino_cli_path?: string | null;
+}
+
+export interface FirmwareActionResult {
+  ok: boolean;
+  action: "BUILD" | "FLASH_DFU" | "BUILD_RP2040" | "FLASH_UF2";
+  target?: "stm32c5" | "rp2040";
+  error_code: string | null;
+  message: string;
+  bin_path: string | null;
+  bin_size_bytes: number | null;
+  flash_address: string;
+  output: string;
+}
+
 export interface HardwareStatus {
   connected: boolean;
   connection_state?: "CONNECTED" | "DISCONNECTED";
@@ -117,10 +155,14 @@ export interface HardwareStatus {
   is_cloud_hosted?: boolean;
   dfu_detected?: boolean;
   dfu_serial?: string | null;
+  rp2040_uf2_detected?: boolean;
+  rp2040_uf2_drive?: string | null;
+  detected_controller?: "GLYPH-STM32C5" | "GLYPH-RP2040" | null;
   stlink_detected?: boolean;
   programmer_cli_available?: boolean;
   usb_interface_summary?: string;
   firmware_info?: Record<string, unknown> | null;
+  firmware_artifacts?: FirmwareArtifactsStatus | null;
   error_code: string | null;
   message: string;
   troubleshooting?: string[];
@@ -129,6 +171,8 @@ export interface HardwareStatus {
     description: string;
     hwid: string;
     is_stm_device?: boolean;
+    is_rp2040_device?: boolean;
+    board_family?: "STM32C5" | "RP2040" | null;
   }>;
   recent_telemetry?: TelemetryEntry[];
   last_telemetry?: Record<string, unknown> | null;

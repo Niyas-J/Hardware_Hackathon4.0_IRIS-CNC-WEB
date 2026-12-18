@@ -12,11 +12,14 @@ import {
   RefreshCw,
   Terminal,
   Send,
+  Zap,
 } from "lucide-react";
 import { MachineVisualizer } from "../components/MachineVisualizer";
 import { ProgressStepper } from "../components/ProgressStepper";
+import { isDirectoryPickerSupported, isWebSerialSupported } from "../utils/webSerial";
 import type {
   CalibrationConfig,
+  FirmwareActionResult,
   HardwareStatus,
   JobPreset,
   LiveHardwareState,
@@ -41,7 +44,14 @@ interface DashboardPageProps {
   }) => Promise<void>;
   onScanHardware: () => Promise<void>;
   onConnectHardware: (port?: string) => Promise<void>;
+  onConnectWebSerial?: (showAllPorts?: boolean) => Promise<void>;
+  onWebSerialRp2040Reset?: () => Promise<string>;
+  onWebSerialFlashUf2?: () => Promise<string>;
   onDisconnectHardware: () => Promise<void>;
+  onFlashDfuAndConnect?: (
+    autoBuild?: boolean,
+    target?: "auto" | "stm32c5" | "rp2040"
+  ) => Promise<FirmwareActionResult>;
   onSendHardwareCommand: (payload: Record<string, unknown>) => Promise<Record<string, unknown>>;
 }
 
@@ -76,7 +86,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   onRunSimulator,
   onScanHardware,
   onConnectHardware,
+  onConnectWebSerial,
+  onWebSerialRp2040Reset,
+  onWebSerialFlashUf2,
   onDisconnectHardware,
+  onFlashDfuAndConnect,
   onSendHardwareCommand,
 }) => {
   const [selectedPort, setSelectedPort] = useState("");
@@ -197,12 +211,23 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const homeState = String(switchData.HOME ?? "UNKNOWN").toUpperCase();
   const probeState = String(switchData.PROBE ?? "UNKNOWN").toUpperCase();
 
-  const MOTOR_META: Array<{ axis: "A" | "B" | "L" | "T"; role: string; pins: string; stepsPerMm: number }> = [
-    { axis: "A", role: "Bottom-Left", pins: "PA0-PA3", stepsPerMm: calibration?.steps_per_mm.A ?? 65.36 },
-    { axis: "B", role: "Bottom-Right", pins: "PA4-PB0", stepsPerMm: calibration?.steps_per_mm.B ?? 65.36 },
-    { axis: "L", role: "Left Edge", pins: "PB15/5/6/PA15", stepsPerMm: calibration?.steps_per_mm.L ?? 65.36 },
-    { axis: "T", role: "Thickness", pins: "SCK/MO/MI/SCL", stepsPerMm: calibration?.steps_per_mm.T ?? 65.36 },
-  ];
+  const isRp2040Active =
+    hardware?.detected_controller === "GLYPH-RP2040" || Boolean(hardware?.rp2040_uf2_detected);
+
+  const MOTOR_META: Array<{ axis: "A" | "B" | "L" | "T"; role: string; pins: string; stepsPerMm: number }> =
+    isRp2040Active
+      ? [
+          { axis: "A", role: "Bottom-Left", pins: "GP29/28/27/26", stepsPerMm: calibration?.steps_per_mm.A ?? 65.36 },
+          { axis: "B", role: "Bottom-Right", pins: "GP25/24/0/1", stepsPerMm: calibration?.steps_per_mm.B ?? 65.36 },
+          { axis: "L", role: "Left Edge", pins: "GP2/3/8/5", stepsPerMm: calibration?.steps_per_mm.L ?? 65.36 },
+          { axis: "T", role: "Thickness", pins: "GP6/7/4/21", stepsPerMm: calibration?.steps_per_mm.T ?? 65.36 },
+        ]
+      : [
+          { axis: "A", role: "Bottom-Left", pins: "PA0-PA3", stepsPerMm: calibration?.steps_per_mm.A ?? 65.36 },
+          { axis: "B", role: "Bottom-Right", pins: "PA4-PB0", stepsPerMm: calibration?.steps_per_mm.B ?? 65.36 },
+          { axis: "L", role: "Left Edge", pins: "PB15/5/6/PA15", stepsPerMm: calibration?.steps_per_mm.L ?? 65.36 },
+          { axis: "T", role: "Thickness", pins: "SCK/MO/MI/SCL", stepsPerMm: calibration?.steps_per_mm.T ?? 65.36 },
+        ];
 
   return (
     <>
@@ -329,7 +354,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             </div>
 
             <div className="kpi-card">
-              <div className="kpi-label">STM32C5 Hardware Link</div>
+              <div className="kpi-label">Controller Hardware Link</div>
               <div style={{ marginTop: 4 }}>
                 <span
                   className={`badge ${hardware?.connected ? "badge-pass" : "badge-fail"}`}
@@ -340,9 +365,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               </div>
               <div className="kpi-sub mono">
                 {hardware?.connected
-                  ? `${hardware.port} • ${String(hardware?.firmware_info?.board || "STM32C5")}`
+                  ? `${hardware.port} • ${String(hardware?.firmware_info?.board || hardware?.detected_controller || "GLYPH")}`
+                  : hardware?.rp2040_uf2_detected
+                  ? `RP2040 UF2 (${hardware.rp2040_uf2_drive ?? "RPI-RP2"})`
                   : hardware?.dfu_detected
-                  ? `DFU 0483:DF11 (${hardware.dfu_serial || "Bootloader"})`
+                  ? `STM32 DFU 0483:DF11 (${hardware.dfu_serial || "Bootloader"})`
                   : "No USB-CDC COM port"}
               </div>
             </div>
@@ -366,7 +393,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   Live Switch, Motor Signal &amp; USB Control
                 </span>
                 <span className={`badge ${hardware?.connected ? "badge-hw-on" : "badge-fail"}`}>
-                  {hardware?.connected ? "ONLINE" : hardware?.dfu_detected ? "DFU MODE" : "OFFLINE"}
+                  {hardware?.connected
+                    ? `${hardware.detected_controller || "ONLINE"}`
+                    : hardware?.rp2040_uf2_detected
+                    ? "RP2040 UF2"
+                    : hardware?.dfu_detected
+                    ? "STM32 DFU"
+                    : "OFFLINE"}
                 </span>
               </div>
 
@@ -392,7 +425,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   }}
                 >
                   <div className="kpi-label" style={{ fontSize: 10.5 }}>
-                    HOME SWITCH (SDA • A/B/L)
+                    HOME SWITCH ({isRp2040Active ? "GP20 / SDA" : "SDA"} • A/B/L)
                   </div>
                   <div
                     className="mono"
@@ -435,7 +468,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   }}
                 >
                   <div className="kpi-label" style={{ fontSize: 10.5 }}>
-                    PROBE SWITCH (RX • A/B/L/T)
+                    PROBE SWITCH ({isRp2040Active ? "GP13 / RX" : "RX"} • A/B/L/T)
                   </div>
                   <div
                     className="mono"
@@ -528,7 +561,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   value={selectedPort}
                   onChange={(e) => setSelectedPort(e.target.value)}
                 >
-                  <option value="">Auto-detect STM32 COM port</option>
+                  <option value="">Auto-detect Controller COM port</option>
                   {(hardware?.available_ports || []).map((p) => (
                     <option key={p.device} value={p.device}>
                       {p.device} — {p.description}
@@ -545,15 +578,88 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   Scan USB
                 </button>
                 {!hardware?.connected ? (
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={hwBusy || hardware?.is_cloud_hosted}
-                    onClick={() => void handleHwAction(() => onConnectHardware(selectedPort || undefined))}
-                  >
-                    <Link2 size={14} />
-                    Connect
-                  </button>
+                  <>
+                    {(hardware?.dfu_detected || hardware?.rp2040_uf2_detected) && onFlashDfuAndConnect && (
+                      <button
+                        type="button"
+                        className="btn"
+                        style={{ borderColor: "rgba(255,122,26,0.55)", color: "#ff9f5a" }}
+                        disabled={hwBusy || hardware?.is_cloud_hosted}
+                        onClick={() =>
+                          void handleHwAction(async () => {
+                            const res = await onFlashDfuAndConnect(false, "auto");
+                            setHwCmdMsg(res.message);
+                          })
+                        }
+                      >
+                        <Zap size={14} />
+                        {hardware?.rp2040_uf2_detected ? "Flash UF2 & Connect" : "Flash DFU & Connect"}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={hwBusy || (Boolean(hardware?.is_cloud_hosted) && !isWebSerialSupported())}
+                      onClick={() =>
+                        void handleHwAction(async () => {
+                          if (hardware?.is_cloud_hosted && onConnectWebSerial) {
+                            setHwCmdMsg("Select STM32C5 (0483) or GLYPH-RP2040 (2E8A) in browser USB prompt...");
+                            await onConnectWebSerial(false);
+                            return;
+                          }
+                          if (hardware?.rp2040_uf2_detected) {
+                            setHwCmdMsg(
+                              "RP2040 UF2 detected — flashing iris_iq_rp2040.ino.uf2 and connecting USB-CDC..."
+                            );
+                          } else if (hardware?.dfu_detected) {
+                            setHwCmdMsg(
+                              "DFU detected — flashing IRIS-Q.bin (0x08000000), starting, and connecting USB-CDC..."
+                            );
+                          }
+                          await onConnectHardware(selectedPort || undefined);
+                        })
+                      }
+                    >
+                      <Link2 size={14} />
+                      {hwBusy
+                        ? "Connecting..."
+                        : hardware?.is_cloud_hosted
+                        ? "Connect Web Serial"
+                        : hardware?.rp2040_uf2_detected || hardware?.dfu_detected
+                        ? "Auto-Flash & Connect"
+                        : "Connect"}
+                    </button>
+                    {hardware?.is_cloud_hosted && onWebSerialFlashUf2 && isDirectoryPickerSupported() && (
+                      <button
+                        type="button"
+                        className="btn"
+                        style={{ borderColor: "rgba(255,122,26,0.55)", color: "#ff9f5a" }}
+                        disabled={hwBusy}
+                        onClick={() =>
+                          void handleHwAction(async () => {
+                            setHwCmdMsg(await onWebSerialFlashUf2());
+                          })
+                        }
+                      >
+                        <Zap size={14} />
+                        Flash UF2 (Browser)
+                      </button>
+                    )}
+                    {hardware?.is_cloud_hosted && onWebSerialRp2040Reset && isWebSerialSupported() && (
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={hwBusy}
+                        onClick={() =>
+                          void handleHwAction(async () => {
+                            setHwCmdMsg(await onWebSerialRp2040Reset());
+                          })
+                        }
+                      >
+                        1200bps UF2 Reset
+                      </button>
+                    )}
+                  </>
                 ) : (
                   <button
                     type="button"
@@ -568,7 +674,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               </div>
 
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                {(["PING", "STATUS", "HOME", "ZERO_BED", "MEASURE", "STOP"] as const).map((cmd) => (
+                {(["PING", "STATUS", "INFO", "HOME", "ZERO_BED", "MEASURE", "STOP", "CLEAR_STOP"] as const).map((cmd) => (
                   <button
                     key={cmd}
                     type="button"

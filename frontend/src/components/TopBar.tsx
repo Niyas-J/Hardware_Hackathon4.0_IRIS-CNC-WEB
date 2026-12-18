@@ -67,18 +67,20 @@ export const TopBar: React.FC<TopBarProps> = ({
             className={`badge badge-button ${
               hwConnected
                 ? "badge-hw-on"
-                : hardware?.dfu_detected
+                : hardware?.dfu_detected || hardware?.rp2040_uf2_detected
                 ? "badge-simulated"
                 : "badge-hw-off"
             }`}
             onClick={onOpenHardware}
-            title="Inspect STM32C5 USB connection & COM/DFU ports"
+            title="Inspect STM32C5 / GLYPH-RP2040 USB connection & COM/DFU/UF2 ports"
           >
             <Cpu size={13} />
             {hwConnected
-              ? `CONNECTED (${hardware?.port})`
+              ? `CONNECTED (${hardware?.port}${hardware?.detected_controller ? ` • ${hardware.detected_controller}` : ""})`
+              : hardware?.rp2040_uf2_detected
+              ? `RP2040 UF2 READY (${hardware.rp2040_uf2_drive ?? "RPI-RP2"})`
               : hardware?.dfu_detected
-              ? "DISCONNECTED • DFU DETECTED"
+              ? "STM32 DFU DETECTED"
               : "DISCONNECTED"}
           </button>
 

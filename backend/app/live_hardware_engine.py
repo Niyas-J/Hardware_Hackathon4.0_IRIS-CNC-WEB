@@ -138,16 +138,18 @@ class LiveHardwareEngine:
     def get_status(self) -> HardwareConnectionStatus:
         return self.serial.get_status()
 
-    def handle_telemetry_event(self, payload: dict[str, Any]) -> None:
-        """Called synchronously by SerialManager reader when STM32C5 sends JSON telemetry."""
+    def handle_telemetry_event(
+        self, payload: dict[str, Any], preset_id: int | None = None
+    ) -> None:
+        """Called synchronously by SerialManager reader or Web Serial ingest when board sends JSON telemetry."""
         if not isinstance(payload, dict):
             return
-        if self.serial.get_status().connected:
+        if self.serial.is_connected:
             self.state.connection_state = "CONNECTED"
             self.state.verified_pong = True
-        st = self.serial.get_status().last_telemetry
-        self._last_synced_status_telemetry = dict(st) if st else None
-        self._sync_from_telemetry(payload)
+        st = getattr(self.serial, "_last_telemetry", None)
+        self._last_synced_status_telemetry = dict(st) if isinstance(st, dict) else None
+        self._sync_from_telemetry(payload, preset_id=preset_id)
 
     def _update_probe_positions_from_motors(self, payload: dict[str, Any]) -> None:
         cal = load_calibration()
@@ -441,12 +443,9 @@ class LiveHardwareEngine:
         else:
             self.state.last_error = None
 
-    def activate_and_verify(
-        self, port: str | None = None
+    def _sync_after_connect(
+        self, status: HardwareConnectionStatus
     ) -> tuple[HardwareConnectionStatus, LiveHardwareState]:
-        """SIMULATION -> LIVE transition: unlock serial, scan USB, connect, verify PING/PONG."""
-        self.serial.set_simulation_lock(False)
-        status = self.serial.connect(port=port)
         self.state.timestamp = datetime.now(timezone.utc).isoformat()
         if status.connected:
             self.state.connection_state = "CONNECTED"
@@ -463,6 +462,32 @@ class LiveHardwareEngine:
             self.state.status_message = status.message
             self.state.last_error = status.message
         return status, self.state
+
+    def activate_and_verify(
+        self, port: str | None = None, auto_flash_dfu: bool = True
+    ) -> tuple[HardwareConnectionStatus, LiveHardwareState]:
+        """SIMULATION -> LIVE transition: unlock serial, scan USB (auto-flash DFU if needed), connect, verify PING/PONG."""
+        self.serial.set_simulation_lock(False)
+        status = self.serial.connect(port=port, auto_flash_dfu=auto_flash_dfu)
+        return self._sync_after_connect(status)
+
+    def flash_and_activate(
+        self, auto_build: bool = False, target: str = "auto"
+    ) -> tuple[Any, HardwareConnectionStatus, LiveHardwareState]:
+        """Explicit DFU (STM32C5) or UF2 (RP2040) flash -> reboot -> USB-CDC connect & PING verify."""
+        from .firmware_manager import detect_rp2040_uf2_drives
+
+        self.serial.set_simulation_lock(False)
+        resolved_target = target.lower()
+        if resolved_target == "auto":
+            resolved_target = "rp2040" if detect_rp2040_uf2_drives() else "stm32c5"
+
+        if resolved_target == "rp2040":
+            flash_res, status = self.serial.flash_rp2040_and_connect(auto_build=auto_build)
+        else:
+            flash_res, status = self.serial.flash_and_connect(auto_build=auto_build)
+        st_hw, st_live = self._sync_after_connect(status)
+        return flash_res, st_hw, st_live
 
     def stop_and_disconnect(self) -> tuple[HardwareConnectionStatus, LiveHardwareState]:
         """LIVE -> SIMULATION transition: send STOP if connected, disconnect USB, lock serial."""

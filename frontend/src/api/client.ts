@@ -1,5 +1,7 @@
 import type {
   CalibrationConfig,
+  FirmwareActionResult,
+  FirmwareArtifactsStatus,
   GcodeProcessResult,
   HardwareStatus,
   HistoryRun,
@@ -7,7 +9,9 @@ import type {
   LiveHardwareState,
   MachineSnapshot,
   RepeatabilityResponse,
+  SheetMeasurementResult,
   SimulatedSheetParams,
+  VerificationResult,
 } from "../types/sheetiq";
 
 async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
@@ -50,15 +54,44 @@ export const api = {
   getHardwareStatus: () => apiFetch<HardwareStatus>("/api/hardware/status"),
   getLiveHardwareState: () => apiFetch<LiveHardwareState>("/api/hardware/live"),
   scanHardware: () => apiFetch<HardwareStatus>("/api/hardware/scan", { method: "POST" }),
-  connectHardware: (port?: string) =>
+  connectHardware: (port?: string, autoFlashDfu = true) =>
     apiFetch<HardwareStatus>("/api/hardware/connect", {
       method: "POST",
-      body: JSON.stringify(port ? { port } : {}),
+      body: JSON.stringify(
+        port ? { port, auto_flash_dfu: autoFlashDfu } : { auto_flash_dfu: autoFlashDfu }
+      ),
     }),
   disconnectHardware: () =>
     apiFetch<HardwareStatus>("/api/hardware/disconnect", { method: "POST" }),
+  getFirmwareStatus: () => apiFetch<FirmwareArtifactsStatus>("/api/firmware/status"),
+  buildFirmware: (target: "stm32c5" | "rp2040" = "stm32c5", preset = "Debug") =>
+    apiFetch<FirmwareActionResult>("/api/firmware/build", {
+      method: "POST",
+      body: JSON.stringify({ target, preset }),
+    }),
+  flashDfuAndConnect: (autoBuild = false, target: "auto" | "stm32c5" | "rp2040" = "auto") =>
+    apiFetch<{
+      ok: boolean;
+      flash_result: FirmwareActionResult;
+      hardware: HardwareStatus;
+      live_hardware_state: LiveHardwareState;
+    }>("/api/firmware/flash", {
+      method: "POST",
+      body: JSON.stringify({ auto_build: autoBuild, target }),
+    }),
   sendHardwareCommand: (payload: Record<string, unknown>) =>
     apiFetch<Record<string, unknown>>("/api/hardware/command", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  evaluateLiveMeasurement: (payload: Record<string, unknown>) =>
+    apiFetch<{
+      ok: boolean;
+      data_source: string;
+      measurement: SheetMeasurementResult | null;
+      verification: VerificationResult | null;
+      live_hardware_state: LiveHardwareState;
+    }>("/api/measurements/evaluate", {
       method: "POST",
       body: JSON.stringify(payload),
     }),

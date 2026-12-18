@@ -24,6 +24,34 @@ DEFAULT_SERIAL_BAUD = 115200
 DEFAULT_API_HOST = "127.0.0.1"
 DEFAULT_API_PORT = 8000
 
+IRIS_Q_DIR = Path(
+    os.environ.get("IRIS_Q_DIR", r"C:\Users\anees\STM32CubeIDE\workspace_2.3.0\IRIS-Q")
+)
+FIRMWARE_BIN_PATH = IRIS_Q_DIR / "Debug" / "IRIS-Q.bin"
+FIRMWARE_ELF_PATH = IRIS_Q_DIR / "Debug" / "IRIS-Q.elf"
+BUNDLED_FIRMWARE_BIN_PATH = BASE_DIR / "firmware" / "bin" / "IRIS-Q.bin"
+FIRMWARE_FLASH_ADDR = "0x08000000"
+STM32_PROGRAMMER_CLI_PATH = Path(
+    os.environ.get(
+        "STM32_PROGRAMMER_CLI",
+        r"C:\Program Files\STMicroelectronics\STM32Cube\STM32CubeProgrammer\bin\STM32_Programmer_CLI.exe",
+    )
+)
+
+RP2040_SKETCH_DIR = BASE_DIR / "firmware" / "rp2040" / "iris_iq_rp2040"
+RP2040_BIN_DIR = BASE_DIR / "firmware" / "rp2040" / "bin"
+RP2040_UF2_PATH = RP2040_BIN_DIR / "iris_iq_rp2040.ino.uf2"
+RP2040_FQBN = os.environ.get("RP2040_FQBN", "rp2040:rp2040:pcbcupid_glyph_2040")
+ARDUINO_CLI_DEFAULT_PATH = Path(
+    os.environ.get(
+        "ARDUINO_CLI",
+        r"C:\Users\anees\AppData\Local\Programs\Arduino IDE\resources\app\lib\backend\resources\arduino-cli.exe",
+    )
+)
+ARDUINO_CLI_CONFIG_PATH = Path(
+    os.environ.get("ARDUINO_CLI_CONFIG", r"C:\Users\anees\.arduinoIDE\arduino-cli.yaml")
+)
+
 MACHINE_BED_WIDTH_MM = 260.0
 MACHINE_BED_HEIGHT_MM = 220.0
 NOMINAL_MM_PER_HALF_STEP = 0.0153

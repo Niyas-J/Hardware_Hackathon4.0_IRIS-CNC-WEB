@@ -32,6 +32,7 @@ from .database import (
     list_presets,
     log_error,
 )
+from .firmware_manager import get_firmware_status
 from .gcode import process_gcode
 from .jobs import JobPresetBase
 from .live_hardware_engine import LiveHardwareEngine
@@ -85,6 +86,13 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def add_private_network_header(request, call_next):
+    response = await call_next(request)
+    response.headers["Access-Control-Allow-Private-Network"] = "true"
+    return response
 
 
 class SimulatorRunRequest(BaseModel):
@@ -192,6 +200,17 @@ def scan_hardware_ports() -> dict[str, Any]:
 
 class HardwareConnectRequest(BaseModel):
     port: str | None = None
+    auto_flash_dfu: bool = True
+
+
+class FirmwareBuildRequest(BaseModel):
+    preset: str = "Debug"
+    target: str = "stm32c5"  # "stm32c5" | "rp2040"
+
+
+class FirmwareFlashRequest(BaseModel):
+    auto_build: bool = False
+    target: str = "auto"  # "auto" | "stm32c5" | "rp2040"
 
 
 @app.post("/api/hardware/connect")
@@ -200,8 +219,56 @@ async def connect_hardware(req: HardwareConnectRequest | None = None) -> dict[st
     await simulation_engine.stop_and_reset_for_live_mode()
     active_operating_mode = "LIVE_HARDWARE"
     port = req.port if req else None
-    hw, _ = live_hardware_engine.activate_and_verify(port=port)
+    auto_flash_dfu = req.auto_flash_dfu if req else True
+    hw, _ = live_hardware_engine.activate_and_verify(
+        port=port, auto_flash_dfu=auto_flash_dfu
+    )
     return hw.model_dump(mode="json")
+
+
+@app.get("/api/firmware/status")
+def api_firmware_status() -> dict[str, Any]:
+    return get_firmware_status().model_dump(mode="json")
+
+
+@app.post("/api/firmware/build")
+def api_firmware_build(req: FirmwareBuildRequest | None = None) -> dict[str, Any]:
+    preset = req.preset if req else "Debug"
+    target = req.target if req else "stm32c5"
+    res = serial_manager.build_project_firmware(preset=preset, target=target)
+    if not res.ok:
+        log_error(
+            mode=OperatingMode.HARDWARE.value,
+            stage="FIRMWARE_BUILD",
+            error_code=res.error_code or "BUILD_FAILED",
+            message=res.message,
+        )
+    return res.model_dump(mode="json")
+
+
+@app.post("/api/firmware/flash")
+async def api_firmware_flash(req: FirmwareFlashRequest | None = None) -> dict[str, Any]:
+    global active_operating_mode
+    await simulation_engine.stop_and_reset_for_live_mode()
+    active_operating_mode = "LIVE_HARDWARE"
+    auto_build = req.auto_build if req else False
+    target = req.target if req else "auto"
+    flash_res, hw, live_state = live_hardware_engine.flash_and_activate(
+        auto_build=auto_build, target=target
+    )
+    if not flash_res.ok:
+        log_error(
+            mode=OperatingMode.HARDWARE.value,
+            stage="FIRMWARE_FLASH",
+            error_code=flash_res.error_code or "DFU_FLASH_FAILED",
+            message=flash_res.message,
+        )
+    return {
+        "ok": flash_res.ok,
+        "flash_result": flash_res.model_dump(mode="json"),
+        "hardware": hw.model_dump(mode="json"),
+        "live_hardware_state": live_state.model_dump(mode="json"),
+    }
 
 
 @app.post("/api/hardware/disconnect")
@@ -226,6 +293,27 @@ def send_hardware_command(payload: dict[str, Any]) -> dict[str, Any]:
             message=resp.get("message", "Hardware command failed."),
         )
     return resp
+
+
+@app.post("/api/measurements/evaluate")
+def evaluate_live_browser_measurement(payload: dict[str, Any]) -> dict[str, Any]:
+    """Evaluate real hardware probe telemetry (from Browser Web Serial or local USB) using calibrated math & preset."""
+    preset_id = payload.get("preset_id")
+    telemetry = {k: v for k, v in payload.items() if k != "preset_id"}
+    telemetry.setdefault("data_source", "LIVE_HARDWARE")
+    live_hardware_engine.state.connection_state = "CONNECTED"
+    live_hardware_engine.state.verified_pong = True
+    live_hardware_engine.handle_telemetry_event(
+        telemetry, preset_id=int(preset_id) if preset_id is not None else None
+    )
+    st = live_hardware_engine.state
+    return {
+        "ok": True,
+        "data_source": "LIVE_HARDWARE",
+        "measurement": st.measurement.model_dump(mode="json") if st.measurement else None,
+        "verification": st.verification.model_dump(mode="json") if st.verification else None,
+        "live_hardware_state": st.model_dump(mode="json"),
+    }
 
 
 @app.get("/api/simulator/scenarios")
